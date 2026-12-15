@@ -1,0 +1,8 @@
+# robots.txt: a request to crawlers, not a lock. Everything on this site is public,
+# so everything is allowed. Anyone reading this far is the audience for the rest of it.
+#
+# Claim code: crawl politely
+#   Enter it in the terminal on the home page (the Terminal button): claim <code>
+
+User-agent: *
+Allow: /

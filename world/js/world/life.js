@@ -1,0 +1,153 @@
+/**
+ * Life: the people along the road, in the idle pose their models carry
+ * (the cast is "posed-static": one frozen pose each, so nothing animates and
+ * nothing walks), by district and by the life blend of plan 3.8. Parked
+ * vehicles come from props.js; ambient traffic comes later.
+ *
+ *   - the chai stall: the seller behind the counter, a customer, a pair on the bench;
+ *   - the market street: shopkeepers in front of the shops, vendors at the fruit carts,
+ *     women and school children on the footpaths;
+ *   - the countryside, the river terrace and the coast: a few, by habit (fisher folk on the sand);
+ *   - New York, Times Square, the harbour, Baltimore's stoops, the campus quad and benches,
+ *     the parkway and the Mall: the American cast.
+ * The Pentagon, the Capitol and the Qutub court carry no people at all (plan 2.4a, 3.8).
+ *
+ * Api: stats(); the cast is also listed in CAST for the art directors.
+ */
+import { getScatter, reserveSites } from './scatter.js'
+import { createRng, hashSeed } from '../config.js'
+
+const HALF_PI = Math.PI / 2
+const TAU = Math.PI * 2
+const n3 = prefix => [1, 2, 3].map(i => `${prefix}0${i}`)
+
+export const CAST = {
+  seller: n3('ChaiSeller'), vendor: n3('FruitVendor'), kids: n3('SchoolKids'), shop: n3('Shopkeeper'), sitters: n3('StoopSitters'),
+  salwar: n3('WomanSalwar'), sari: n3('WomanSari'),
+  cricket: n3('CricketKids'), dog: n3('DogWalker'), reader: n3('ElderReader'), fisher: n3('FisherFolk'), kite: n3('KiteFlyer'),
+  office: n3('OfficeGoer'), student: n3('Student'),
+  bench: n3('BenchElder'), cart: n3('CartVendor'), jogger: n3('Jogger'), pier: n3('PierFisher'), prof: n3('Professor'), quad: n3('QuadStudents'),
+}
+
+/** Walkers per 100 m of road by district: [from, to, count per 100 m, cast, side offsets [min, max] from the centre line, no-go zones]. */
+const WALKERS = [
+  { id: 'delhi', from: 30, to: 305, d: 5.5, cast: ['sari', 'salwar', 'kids'], off: [3.1, 4.3] },
+  { id: 'market', from: 320, to: 625, d: 9, cast: ['sari', 'salwar', 'kids', 'salwar'], off: [3.8, 5.4], skipLeft: [395, 605] },
+  { id: 'fort-apron', from: 410, to: 600, d: 3.5, cast: ['sari', 'salwar', 'kids'], off: [9, 30], sides: [-1] },
+  { id: 'countryside', from: 640, to: 1070, d: 1, cast: ['sari', 'salwar'], off: [4.5, 7] },
+  { id: 'river', from: 1080, to: 1350, d: 2.5, cast: ['salwar', 'office', 'kite'], off: [5, 12], sides: [1] },
+  { id: 'coast', from: 1360, to: 1520, d: 3, cast: ['fisher', 'fisher', 'sari'], off: [6, 20], sides: [1, -1] },
+  { id: 'newyork', from: 1810, to: 2005, d: 7, cast: ['office', 'jogger', 'dog', 'kite', 'student', 'sari'], off: [4.6, 8], sides: [1] },
+  { id: 'timessquare', from: 2030, to: 2200, d: 26, cast: ['office', 'student', 'prof', 'dog', 'salwar', 'office', 'jogger'], off: [3.3, 8] },
+  { id: 'harbour', from: 2270, to: 2445, d: 5, cast: ['office', 'dog', 'jogger', 'student'], off: [4.5, 9] },
+  { id: 'rowhouses', from: 2465, to: 2672, d: 4, cast: ['office', 'student', 'dog', 'jogger'], off: [3.6, 4.7] },
+  { id: 'campus', from: 2695, to: 2830, d: 9, cast: ['student', 'quad', 'prof', 'student'], off: [4, 14] },
+  { id: 'parkway', from: 2850, to: 2960, d: 1.5, cast: ['jogger', 'dog'], off: [5, 9], sides: [-1] },
+  { id: 'mall', from: 3050, to: 3330, d: 8, cast: ['jogger', 'dog', 'kite', 'student', 'office', 'reader'], off: [5, 26] },
+]
+
+export async function create(ctx) {
+  const scatter = getScatter(ctx)
+  await scatter.build()
+  const { route, layout } = ctx
+  const seed = ctx.config.seed
+  const excl = scatter.excl
+  const info = { total: 0, byDistrict: {}, standing: {} }
+  const pick = (rng, list) => list[Math.floor(rng() * list.length)]
+  const toWorld = (rec, lx, lz) => [rec.x + lx * Math.cos(rec.yaw) + lz * Math.sin(rec.yaw), rec.z - lx * Math.sin(rec.yaw) + lz * Math.cos(rec.yaw)]
+
+  const person = (model, x, z, yaw, district, { rank = 0.2, tint = null, sink = 0.02, scale = 1 } = {}) => {
+    scatter.plan.add({ model, x, z, yaw, scale, rank, tint, owner: 'person', collide: false, sink })
+    info.total++
+    info.byDistrict[district] = (info.byDistrict[district] || 0) + 1
+  }
+
+  /** The Pentagon, the Capitol and the Qutub court are people-free. */
+  function barred(x, z) {
+    const near = (a, b, r) => Math.hypot(x - a, z - b) < r
+    return near(1400, 365, 150) || near(1264, -165, 110) || near(-905, 40, 36)
+  }
+
+  function chai(slot) {
+    const district = 'chai'
+    const stall = { x: slot.x, z: slot.z, yaw: slot.yaw }
+    const place = (name, lx, lz, dyaw, opts) => {
+      const [x, z] = toWorld(stall, lx, lz)
+      person(name, x, z, stall.yaw + dyaw, district, { rank: 0, ...opts })
+    }
+    // the seller stands behind the counter, facing the street
+    place('ChaiSeller01', -0.3, -0.35, 0)
+    // a customer at the counter and a pair on the bench beside it
+    place('WomanSalwar01', -0.9, 1.95, Math.PI)
+    place('StoopSitters02', 1.35, 1.9, 0.1)
+    place('Shopkeeper02', -2.6, 1.4, 0.8, { rank: 0.3 })
+  }
+
+  function fruitVendor(slot, rng) {
+    person(pick(rng, CAST.vendor), slot.x, slot.z, slot.yaw, 'market', { rank: 0 })
+  }
+
+  function generate() {
+    reserveSites(ctx, scatter)
+    const rng = createRng(hashSeed(seed, 'life'))
+    for (const slot of scatter.slots || []) {
+      if (slot.kind === 'chai') chai(slot)
+      else if (slot.kind === 'fruitVendor') fruitVendor(slot, rng)
+      else if (slot.kind === 'cartVendor') person(pick(rng, CAST.cart), slot.x, slot.z, slot.yaw, 'newyork', { rank: 0 })
+    }
+    // shopkeepers on the market street: one in front of every other shop, facing the street
+    for (let s = 326; s < 618; s += 14 + rng() * 10) {
+      const pose = route.poseAt(s, 5.6)
+      if (excl.hit(pose.x, pose.z, 0.7, new Set(['building', 'tree-crown', 'plant']))) continue
+      if (excl.hit(pose.x, pose.z, 0.8, new Set(['prop']))) continue
+      person(pick(rng, CAST.shop), pose.x, pose.z, pose.heading - HALF_PI, 'market', { rank: 0.05 })
+    }
+    // sitters on the stoops of the Baltimore rows
+    for (let s = 2476; s < 2668; s += 22 + rng() * 14) {
+      const side = rng() < 0.5 ? -1 : 1
+      const pose = route.poseAt(s, side * 6.9)
+      if (excl.hit(pose.x, pose.z, 0.5, new Set(['building', 'tree-crown', 'plant', 'tree']))) continue
+      person(pick(rng, CAST.sitters), pose.x, pose.z, pose.heading + (side < 0 ? -HALF_PI : HALF_PI), 'rowhouses', { rank: 0.1, sink: 0.55 })
+    }
+    // walkers: one rule per district
+    for (const zone of WALKERS) {
+      for (let s = zone.from; s < zone.to; s += 2) {
+        for (const side of zone.sides || [-1, 1]) {
+          if (zone.skipLeft && side < 0 && s > zone.skipLeft[0] && s < zone.skipLeft[1]) continue
+          if (rng() > (zone.d / 100) * 2 / (zone.sides ? zone.sides.length : 2)) continue
+          const off = zone.off[0] + rng() * (zone.off[1] - zone.off[0])
+          const pose = route.poseAt(s + rng() * 2, side * off)
+          if (barred(pose.x, pose.z) || route.water(pose.x, pose.z)) continue
+          if (excl.hit(pose.x, pose.z, 0.5, new Set(['building', 'tree-crown', 'plant', 'tree', 'prop', 'site', 'person']))) continue
+          const wet = ctx.terrain.ground && ctx.terrain.ground.waterAt(pose.x, pose.z)
+          if (wet && wet.record && wet.sd < 1.5) continue
+          const kind = pick(rng, zone.cast)
+          const model = pick(rng, CAST[kind])
+          // standing or strolling along the footpath, either way
+          const yaw = pose.heading + (rng() < 0.5 ? 0 : Math.PI) + (rng() - 0.5) * 0.7
+          person(model, pose.x, pose.z, yaw, zone.id, { rank: rng() * 0.8 })
+          excl.circle(pose.x, pose.z, 0.9, 'person')
+        }
+      }
+    }
+    // the campus benches
+    const rng2 = createRng(hashSeed(seed, 'life2'))
+    for (let s = 2706; s < 2826; s += 30) {
+      for (const side of [-1, 1]) {
+        const pose = route.poseAt(s, side * 5.2)
+        if (excl.hit(pose.x, pose.z, 0.5, new Set(['tree-crown']))) continue
+        if (rng2() < 0.5) person(pick(rng2, CAST.reader), pose.x, pose.z, pose.heading + (side < 0 ? -HALF_PI : HALF_PI), 'campus', { rank: 0.1, sink: 0.02 })
+      }
+    }
+    info.standing = { slots: (scatter.slots || []).length }
+  }
+  scatter.plan.generator(50, generate)
+
+  return {
+    stats: () => ({ ...info }),
+    update(dt) {
+      scatter.tick(dt)
+    },
+    dispose() {},
+  }
+}

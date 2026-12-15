@@ -1,0 +1,1050 @@
+/**
+ * The scatter engine shared by props.js, vegetation.js and life.js.
+ *
+ * ONE BatchedMesh per (contract material, casts-a-shadow) draws every placed
+ * model of the world, so the whole scatter costs at most about 10 draw calls
+ * plus the shadow pass. Each model part (the Matte part of a house, its Glass
+ * part, ...) is a geometry in the batch of its material; an instance is one
+ * part of one placement. The LODs (`<Name>Lod1`, `<Name>Lod2`, or a massing
+ * box made here) are further geometries; an instance changes its geometry id
+ * with distance (BatchedMesh.setGeometryIdAt, verified on r187).
+ *
+ * The three systems do not place anything themselves at load: they push
+ * plain placement records into the plan (scatter.plan), the plan sorts them
+ * into chunks, and chunk:load / chunk:unload (core/chunks.js) turn a chunk's
+ * records into instances and colliders and back. Density is a per-record
+ * `rank` (0 always shown .. 1 first to go): a tier only compares it with
+ * quality.settings.scatterDensity, so a tier change needs no rebuild.
+ *
+ * Streaming (plan 7.2: only the start's own pack is in the first payload):
+ * build() waits for the pack of the spawn's country (india, or usa for a
+ * ?at= in America) and for the bounds of the other building packs, read from
+ * their glTF JSON alone (packbounds.js). The generators lay out the whole road
+ * at once from those bounds (scatter.model() answers { box, size, proxy } for
+ * a model still streaming); every other pack comes through packs.js nearest
+ * first, and when it arrives its models are baked into the batches (which grow
+ * with setGeometrySize) and the records that waited for it in loaded chunks
+ * appear. scatter.pending() lists the packs still to come.
+ *
+ *   ctx.scatter = createScatter(ctx)   (first caller makes it, the others share it)
+ *   scatter.prepare(models)            [{ name, mirror?, shadow?, cull?, massing?, colliders? }] before build; async
+ *   scatter.plan.add(record)           { model, x, z, y?, yaw, scale?|sx,sy,sz, tint?, rank?, mirror?, owner, group?, sink? }
+ *   scatter.excl                       exclusion grid: circle(), obb(), hit(x, z, r)
+ *   scatter.tick(dt)                   LOD, visibility and density; idempotent per frame
+ */
+import * as THREE from 'three'
+import { createRng, hashSeed } from '../config.js'
+import { readPackBounds } from './packbounds.js'
+
+const PACK_URL = name => new URL(`../../../assets/models/world/${name}.glb`, import.meta.url).href
+export const MATERIALS = ['Matte', 'Foliage', 'Cloth', 'Glass', 'Glow', 'Gold']
+const SKIP_NODE = /^(col_|anchor_)/
+const CHUNK = 128
+/**
+ * Packs whose models are placed by name alone (vegetation.js, life.js): their
+ * bounds are not read ahead of the pack. A generator that needs the box of one
+ * of their models through scatter.model() must take its pack out of this set.
+ */
+const NAMED_ONLY = new Set(['nature', 'people', 'people-2', 'people-3', 'fauna'])
+const UPDATE_MOVE = 4
+const UPDATE_EVERY = 0.4
+/** The camera never looks out from inside a scattered model: one it stands in (box grown by this, metres) is hidden. */
+const NEAR_MARGIN = 0.8
+/** Only models within this distance of the camera (metres, each axis) are tested; the largest is well inside it. */
+const NEAR_REACH = 60
+
+const _m = new THREE.Matrix4()
+const _q = new THREE.Quaternion()
+const _p = new THREE.Vector3()
+const _s = new THREE.Vector3()
+const _c = new THREE.Color()
+const _up = new THREE.Vector3(0, 1, 0)
+
+// ------------------------------------------------------------ exclusion grid
+
+/** Circles and oriented boxes in a hash grid; hit() asks whether a disc touches any of them. */
+export function createExclusions(cell = 12) {
+  const grid = new Map()
+  const key = (i, j) => i * 73856093 ^ j * 19349663
+  const shapes = []
+  function insert(shape, x0, z0, x1, z1) {
+    shapes.push(shape)
+    for (let i = Math.floor(x0 / cell); i <= Math.floor(x1 / cell); i++) {
+      for (let j = Math.floor(z0 / cell); j <= Math.floor(z1 / cell); j++) {
+        const k = key(i, j)
+        let list = grid.get(k)
+        if (!list) grid.set(k, (list = []))
+        list.push(shape)
+      }
+    }
+  }
+  return {
+    shapes,
+    circle(x, z, r, tag = '') {
+      insert({ x, z, r, tag }, x - r, z - r, x + r, z + r)
+    },
+    /** Oriented box: centre, yaw, half width (local x), half depth (local z). */
+    obb(x, z, yaw, hw, hd, tag = '') {
+      const r = Math.hypot(hw, hd)
+      insert({ x, z, c: Math.cos(yaw), s: Math.sin(yaw), hw, hd, tag }, x - r, z - r, x + r, z + r)
+    },
+    /** True when a disc of radius r at (x, z) touches a shape (tag filters: a string, or a Set of tags to ignore). */
+    hit(x, z, r = 0, ignore = null) {
+      const list = grid.get(key(Math.floor(x / cell), Math.floor(z / cell)))
+      if (!list) return false
+      for (const shape of list) {
+        if (ignore && (ignore instanceof Set ? ignore.has(shape.tag) : ignore === shape.tag)) continue
+        if (shape.r !== undefined) {
+          if (Math.hypot(shape.x - x, shape.z - z) < shape.r + r) return true
+        } else {
+          const dx = x - shape.x
+          const dz = z - shape.z
+          // local coordinates: u along the box's x axis (yaw rotates +z to (sin, cos), so x is (cos, -sin))
+          const u = dx * shape.c - dz * shape.s
+          const v = dx * shape.s + dz * shape.c
+          const ex = Math.max(Math.abs(u) - shape.hw, 0)
+          const ez = Math.max(Math.abs(v) - shape.hd, 0)
+          if (ex * ex + ez * ez < r * r) return true
+        }
+      }
+      return false
+    },
+  }
+}
+
+// ------------------------------------------------------------ model baking
+
+/** Merge the meshes of a node into one normalised geometry per contract material. */
+function bakeParts(node, mirror) {
+  node.updateMatrixWorld(true)
+  const inverse = new THREE.Matrix4().copy(node.matrixWorld).invert()
+  const groups = new Map()
+  node.traverse(o => {
+    if (!o.isMesh || SKIP_NODE.test(o.name)) return
+    for (let a = o.parent; a && a !== node; a = a.parent) if (SKIP_NODE.test(a.name)) return
+    const material = o.material && o.material.name
+    if (!MATERIALS.includes(material)) return
+    let list = groups.get(material)
+    if (!list) groups.set(material, (list = []))
+    list.push(o)
+  })
+  const parts = []
+  for (const [material, meshes] of groups) {
+    let vertices = 0
+    let indices = 0
+    for (const mesh of meshes) {
+      const g = mesh.geometry
+      vertices += g.attributes.position.count
+      indices += g.index ? g.index.count : g.attributes.position.count
+    }
+    const position = new Float32Array(vertices * 3)
+    const normal = new Float32Array(vertices * 3)
+    const color = new Float32Array(vertices * 3).fill(1)
+    const wind = new Float32Array(vertices)
+    const index = new Uint32Array(indices)
+    let v = 0
+    let i = 0
+    const matrix = new THREE.Matrix4()
+    const normalMatrix = new THREE.Matrix3()
+    for (const mesh of meshes) {
+      const g = mesh.geometry
+      matrix.multiplyMatrices(inverse, mesh.matrixWorld)
+      normalMatrix.getNormalMatrix(matrix)
+      const pa = g.attributes.position
+      const na = g.attributes.normal
+      const ca = g.attributes.color
+      const wa = g.attributes._wind
+      for (let k = 0; k < pa.count; k++) {
+        _p.fromBufferAttribute(pa, k).applyMatrix4(matrix)
+        position.set([mirror ? -_p.x : _p.x, _p.y, _p.z], (v + k) * 3)
+        if (na) {
+          _p.fromBufferAttribute(na, k).applyMatrix3(normalMatrix).normalize()
+          normal.set([mirror ? -_p.x : _p.x, _p.y, _p.z], (v + k) * 3)
+        }
+        if (ca) color.set([ca.getX(k), ca.getY(k), ca.getZ(k)], (v + k) * 3)
+        if (wa) wind[v + k] = wa.getX(k)
+      }
+      const count = g.index ? g.index.count : pa.count
+      for (let k = 0; k < count; k += 3) {
+        const a = g.index ? g.index.getX(k) : k
+        const b = g.index ? g.index.getX(k + 1) : k + 1
+        const c = g.index ? g.index.getX(k + 2) : k + 2
+        if (mirror) index.set([v + a, v + c, v + b], i + k)
+        else index.set([v + a, v + b, v + c], i + k)
+      }
+      v += pa.count
+      i += count
+    }
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.BufferAttribute(position, 3))
+    geometry.setAttribute('normal', new THREE.BufferAttribute(normal, 3))
+    geometry.setAttribute('color', new THREE.BufferAttribute(color, 3))
+    geometry.setAttribute('_wind', new THREE.BufferAttribute(wind, 1))
+    geometry.setIndex(new THREE.BufferAttribute(index, 1))
+    parts.push({ material, geometry })
+  }
+  return parts
+}
+
+/** Collider shapes from the col_ nodes of a model: boxes, cylinders and hulls (as boxes), in model space. */
+function bakeColliders(node, mirror) {
+  node.updateMatrixWorld(true)
+  const inverse = new THREE.Matrix4().copy(node.matrixWorld).invert()
+  const out = []
+  const box = new THREE.Box3()
+  node.traverse(o => {
+    if (!SKIP_NODE.test(o.name) || !o.name.startsWith('col_') || !o.isMesh) return
+    const g = o.geometry
+    g.computeBoundingBox()
+    box.copy(g.boundingBox).applyMatrix4(_m.multiplyMatrices(inverse, o.matrixWorld))
+    const size = box.getSize(new THREE.Vector3())
+    const centre = box.getCenter(new THREE.Vector3())
+    if (mirror) centre.x = -centre.x
+    const cylinder = /^col_cyl/.test(o.name)
+    out.push({ shape: cylinder ? 'cyl' : 'box', c: centre.toArray(), h: [size.x / 2, size.y / 2, size.z / 2] })
+  })
+  return out
+}
+
+/** A tree's far LOD: an ellipsoid in the crown's average colour on a thin trunk. */
+function massingTree(parts) {
+  const out = []
+  const average = geometry => {
+    const c = geometry.attributes.color
+    let r = 0
+    let g = 0
+    let b = 0
+    for (let k = 0; k < c.count; k++) {
+      r += c.getX(k)
+      g += c.getY(k)
+      b += c.getZ(k)
+    }
+    return [r / c.count, g / c.count, b / c.count]
+  }
+  const finish = (geometry, colour, wind) => {
+    geometry = geometry.index ? geometry.toNonIndexed() : geometry
+    const count = geometry.attributes.position.count
+    const col = new Float32Array(count * 3)
+    const w = new Float32Array(count)
+    for (let k = 0; k < count; k++) {
+      col.set(colour, k * 3)
+      w[k] = wind ? 0.35 + 0.65 * Math.min(1, Math.max(0, geometry.attributes.position.getY(k) / Math.max(wind, 0.01))) : 0
+    }
+    geometry.setAttribute('color', new THREE.BufferAttribute(col, 3))
+    geometry.setAttribute('_wind', new THREE.BufferAttribute(w, 1))
+    geometry.deleteAttribute('uv')
+    const idx = new Uint32Array(count)
+    for (let k = 0; k < count; k++) idx[k] = k
+    geometry.setIndex(new THREE.BufferAttribute(idx, 1))
+    return geometry
+  }
+  const foliage = parts.find(p => p.material === 'Foliage')
+  const matte = parts.find(p => p.material === 'Matte')
+  if (foliage) {
+    foliage.geometry.computeBoundingBox()
+    const b = foliage.geometry.boundingBox
+    const size = b.getSize(new THREE.Vector3())
+    const centre = b.getCenter(new THREE.Vector3())
+    const blob = new THREE.IcosahedronGeometry(0.5, 1)
+    blob.scale(size.x * 0.96, size.y * 0.96, size.z * 0.96)
+    blob.translate(centre.x, centre.y, centre.z)
+    out.push({ material: 'Foliage', geometry: finish(blob, average(foliage.geometry).map(v => v * 0.92), b.max.y) })
+  }
+  if (matte) {
+    matte.geometry.computeBoundingBox()
+    const b = matte.geometry.boundingBox
+    const top = foliage ? foliage.geometry.boundingBox.min.y + 1 : b.max.y
+    const height = Math.max(0.5, Math.min(b.max.y, top) - Math.max(b.min.y, 0))
+    const trunk = new THREE.BoxGeometry(0.5, height, 0.5)
+    trunk.translate(0, Math.max(b.min.y, 0) + height / 2, 0)
+    out.push({ material: 'Matte', geometry: finish(trunk, average(matte.geometry), 0) })
+  }
+  return out
+}
+
+/** A massing LOD: one box in the model's average wall colour (used where a model has no LOD of its own). */
+function massingBox(parts) {
+  const matte = parts.find(p => p.material === 'Matte')
+  if (!matte) return null
+  const g = matte.geometry
+  g.computeBoundingBox()
+  const b = g.boundingBox
+  const lowest = Math.max(b.min.y, -0.3)
+  const size = [b.max.x - b.min.x, b.max.y - lowest, b.max.z - b.min.z]
+  const box = new THREE.BoxGeometry(size[0], size[1], size[2]).toNonIndexed()
+  const colors = g.attributes.color
+  let r = 0
+  let gr = 0
+  let bl = 0
+  let n = 0
+  for (let k = 0; k < colors.count; k += 3) {
+    const y = g.attributes.position.getY(k)
+    if (y < 1 || y > b.max.y * 0.85) continue
+    const cr = colors.getX(k)
+    const cg = colors.getY(k)
+    const cb = colors.getZ(k)
+    const w = 0.1 + (Math.max(cr, cg, cb) - Math.min(cr, cg, cb))
+    r += cr * w
+    gr += cg * w
+    bl += cb * w
+    n += w
+  }
+  n = Math.max(n, 1)
+  const count = box.attributes.position.count
+  const col = new Float32Array(count * 3)
+  for (let k = 0; k < count; k++) col.set([(r / n) * 0.9, (gr / n) * 0.9, (bl / n) * 0.9], k * 3)
+  box.translate((b.max.x + b.min.x) / 2, lowest + size[1] / 2, (b.max.z + b.min.z) / 2)
+  box.setAttribute('color', new THREE.BufferAttribute(col, 3))
+  box.setAttribute('_wind', new THREE.BufferAttribute(new Float32Array(count), 1))
+  const pos = box.attributes.position
+  const idx = new Uint32Array(count)
+  for (let k = 0; k < count; k++) idx[k] = k
+  box.setIndex(new THREE.BufferAttribute(idx, 1))
+  return { material: 'Matte', geometry: box }
+}
+
+
+// ---------------------------------------------------------------- manifest
+
+const range = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix}${String(i + 1).padStart(2, '0')}`)
+const flat = (names, cull = 110) => names.map(name => ({ name, shadow: false, cull, colliders: false }))
+
+/**
+ * Every model the three scatter systems may place, by pack. `massing: true`
+ * gives a model with no LOD of its own a coloured box for the far distance;
+ * `shadow: false` puts it in the batch that does not cast shadows; `cull` is
+ * the distance beyond which it is not drawn at all.
+ */
+export const MANIFEST = {
+  'countryside-in': [
+    ...['FieldWheat', 'FieldMustard', 'FieldGreens'].map(name => ({ name, shadow: false, cull: 230, colliders: false })),
+    ...['VillageHut', 'Shrine', 'Tubewell', 'BrickKiln', 'Dhaba', 'VillageTank'].map(name => ({ name, cull: 420 })),
+    ...['Haystack', 'VillageWell', 'BullockCart'].map(name => ({ name, cull: 200 })),
+    { name: 'BillboardIN', cull: 260 },
+    { name: 'PowerPole', cull: 220 },
+  ],
+  festive: [
+    ...['BalloonRed', 'BalloonBlue', 'BalloonTeal'].map(name => ({ name, cull: 600, colliders: false })),
+    ...['Bunting', 'MarigoldArch'].map(name => ({ name, cull: 260, colliders: false })),
+  ],
+  'parks-us': [
+    { name: 'FlagPole', cull: 320 },
+    ...['FlowerBed', 'HotDogCart', 'PicnicTable'].map(name => ({ name, cull: 170 })),
+    ...['Statue', 'Fountain', 'Bandstand', 'TourBus'].map(name => ({ name, cull: 360 })),
+    ...['FoodTruckRed', 'FoodTruckTeal'].map(name => ({ name, cull: 240 })),
+  ],
+  'countryside-us': [
+    ...['CornField', 'PumpkinPatch'].map(name => ({ name, shadow: false, cull: 230, colliders: false })),
+    ...['Barn', 'Silo', 'FarmWindmill', 'Farmhouse', 'WaterTower', 'Diner'].map(name => ({ name, cull: 420 })),
+    ...['HayBale', 'RailFence', 'Tractor', 'BusStop'].map(name => ({ name, cull: 200 })),
+    { name: 'BillboardUS', cull: 260 },
+  ],
+  'india-streets': Array.from({ length: 12 }, (_, i) => ({ name: 'ShopHouse' + String(i + 1).padStart(2, '0'), massing: true, lodNear: 54 })),
+  'usa-streets': ['BrickWarehouse', 'MidriseBlock'].flatMap(base => ['A', 'B', 'C', 'D', 'E', 'F'].map(k => ({ name: base + k, massing: true, lodNear: 70 }))),
+  homes: ['DelhiHouseB', 'DelhiHouseC', 'DelhiHouseD', 'DelhiHouseE', 'DelhiHouseF', 'SuburbColonial', 'SuburbCraftsman', 'SuburbVictorian', 'SuburbRanch', 'SuburbCape'].map(name => ({ name, mirror: true, massing: true, lodNear: 60 })),
+  vehicles: ['01', '02', '03', '04'].map(n => ({ name: 'Hatchback' + n, cull: 160 })),
+  india: [
+    { name: 'DelhiHouse', mirror: true, massing: true, lodNear: 54 },
+    { name: 'AutoRickshaw', cull: 150 },
+    { name: 'BanyanTree' },
+    { name: 'AshokaTree', massing: 'tree', lodNear: 45 },
+    { name: 'FruitCart', cull: 170 },
+    { name: 'Charpai', cull: 120 },
+    { name: 'HandPump', cull: 120 },
+  ],
+  usa: [
+    ...['Rowhouse', 'RowhouseB', 'RowhouseC', 'RowhouseD'].map(name => ({ name, mirror: true, massing: true, lodNear: 54 })),
+    { name: 'CornerStore', massing: true, lodNear: 54 },
+    { name: 'StreetLamp', cull: 200 },
+    { name: 'FireHydrant', cull: 110 },
+    { name: 'StreetOak', massing: 'tree', lodNear: 45 },
+    { name: 'TrafficLight', cull: 200 },
+    { name: 'ParkBench', cull: 150 },
+    { name: 'Mailbox', cull: 110 },
+  ],
+  nature: [
+    ...range('BroadleafTree', 6).map(name => ({ name, lodNear: 45, lodFar: 120 })),
+    ...range('PineTree', 4).map(name => ({ name, massing: 'tree', lodNear: 45 })),
+    ...range('Bush', 4).map(name => ({ name, cull: 220, colliders: false })),
+    ...range('FloweringShrub', 4).map(name => ({ name, cull: 200, colliders: false })),
+    ...flat(range('GrassTuft', 6)),
+    ...flat(range('MeadowPatch', 4), 70),
+    ...flat(range('Wildflowers', 6), 70),
+    ...flat(range('Pebbles', 3)),
+    ...range('Boulder', 6).map(name => ({ name, cull: 180 })),
+    ...range('RockOutcrop', 3).map(name => ({ name, cull: 300 })),
+    ...range('Reeds', 3).map(name => ({ name, shadow: false, cull: 160, colliders: false })),
+    { name: 'Rowboat', cull: 200 },
+    { name: 'Log01', cull: 120 },
+    { name: 'TreeStump02', cull: 120 },
+  ],
+  civic: ['SchoolIN', 'SchoolUS', 'HospitalIN', 'HospitalUS', 'FireStationIN', 'FireStationUS'].map(name => ({ name })),
+  'civic-2': ['Bank', 'Cinema', 'PostOfficeIN', 'PostOfficeUS', 'PublicLibrary01', 'PublicLibrary02', 'RailwayStationIN', 'TrainStationUS'].map(name => ({ name })),
+  'civic-3': ['PetrolPump', 'Playground', 'Park01', 'Park02', 'Park03', 'CricketGround', 'BaseballField'].map(name => ({ name })),
+  people: [
+    ...range('ChaiSeller', 3), ...range('FruitVendor', 3), ...range('SchoolKids', 3), ...range('Shopkeeper', 3),
+    ...range('StoopSitters', 3), ...range('WomanSalwar', 3), ...range('WomanSari', 3),
+  ].map(name => ({ name, cull: 130, lodNear: 28 })),
+  'people-2': [
+    ...range('CricketKids', 3), ...range('DogWalker', 3), ...range('ElderReader', 3), ...range('FisherFolk', 3),
+    ...range('KiteFlyer', 3), ...range('OfficeGoer', 3), ...range('Student', 3),
+  ].map(name => ({ name, cull: 130, lodNear: 28 })),
+  // the animals of motion-life.js; each bird has a Flight twin it shows in the air, parked under the ground until then
+  fauna: [
+    'HumpedCow', 'HumpedCowLying', 'WaterBuffalo', 'Horse', 'WhiteTailedDeer', 'Goat', 'StrayDog', 'Monkey', 'Raccoon', 'Squirrel',
+    'Crow', 'Pigeon', 'Gull', 'CanadaGoose', 'CrowFlight', 'PigeonFlight', 'GullFlight', 'GooseFlight',
+  ].map(name => ({ name, cull: 140, lodNear: 26 })),
+  'people-3': [
+    ...range('BenchElder', 3), ...range('CartVendor', 3), ...range('Jogger', 3), ...range('PierFisher', 3),
+    ...range('Professor', 3), ...range('QuadStudents', 3),
+  ].map(name => ({ name, cull: 130, lodNear: 28 })),
+}
+
+// ------------------------------------------------------------------ engine
+
+/**
+ * Build (or fetch) the shared scatter engine of a world.
+ * @param {object} ctx
+ */
+export function getScatter(ctx) {
+  if (!ctx.scatter) ctx.scatter = createScatter(ctx)
+  return ctx.scatter
+}
+
+function createScatter(ctx) {
+  const scene = ctx.renderer.scene
+  const seed = ctx.config.seed
+  const root = new THREE.Group()
+  root.name = 'scatter'
+  scene.add(root)
+
+  /** @type {Map<string, object>} name -> model */
+  const models = new Map()
+  const wanted = new Map()
+  let built = false
+  const batches = new Map() // `${material}|${shadow}` -> BatchedMesh
+  const capacity = new Map() // same keys -> { v, i } geometry room reserved in the batch
+  let offPack = null
+  const excl = createExclusions()
+
+  // ---- the plan: placement records sorted into chunks
+  const chunks = new Map() // key -> { records: [], owners: Set }
+  const generators = []
+  let generated = false
+  const stats = { records: 0, instances: 0, parts: 0, colliders: 0, byOwner: {}, chunks: 0 }
+  const chunkKey = (x, z) => `${Math.floor(x / CHUNK)},${Math.floor(z / CHUNK)}`
+
+  const plan = {
+    /** Queue a record; it becomes an instance when its chunk loads. */
+    add(record) {
+      const key = chunkKey(record.x, record.z)
+      let chunk = chunks.get(key)
+      if (!chunk) chunks.set(key, (chunk = { key, records: [], live: null }))
+      chunk.records.push(record)
+      stats.records++
+      stats.byOwner[record.owner] = (stats.byOwner[record.owner] || 0) + 1
+      if (chunk.live) {
+        const inst = spawn(chunk, record)
+        if (inst) place(inst)
+        else if (pendingPacks.has(packOf.get(record.model))) chunk.waiting.push(record)
+      }
+      return record
+    },
+    chunks,
+    /** A generator runs once, in priority order, before the first chunk is shown. */
+    generator(priority, fn) {
+      generators.push({ priority, fn })
+    },
+  }
+
+  function generate() {
+    if (generated) return
+    generated = true
+    generators.sort((a, b) => a.priority - b.priority)
+    for (const { fn } of generators) {
+      try {
+        fn(plan)
+      } catch (error) {
+        console.error('[scatter] a generator failed', error)
+        ctx.events.emit('scatter:error', { error })
+      }
+    }
+    wantPending()
+  }
+
+  // ---- registering and building models
+  const packs = new Set()
+  function want(list) {
+    for (const item of list) {
+      const spec = typeof item === 'string' ? { name: item } : item
+      wanted.set(spec.name, { ...spec, mirror: false })
+      if (spec.mirror) wanted.set(spec.name + '~m', { ...spec, mirror: true })
+    }
+  }
+
+  async function prepare(list, packNames = []) {
+    want(list)
+    for (const name of packNames) packs.add(name)
+    // one pack named: its models stream with it; otherwise they are baked with whichever pack holds them first
+    if (packNames.length === 1) for (const item of list) for (const k of [item.name || item, (item.name || item) + '~m']) packOf.set(k, packNames[0])
+  }
+
+  let buildPromise = null
+  function build() {
+    if (!buildPromise) buildPromise = doBuild()
+    return buildPromise
+  }
+
+  // The packs the first view needs are loaded before build() resolves; every other pack is
+  // laid out from its bounds alone (packbounds.js) and streams in later through packs.js.
+  const packOf = new Map() // model key -> pack
+  const proxies = new Map() // model key -> { key, name, spec, box, size, proxy: true } until its pack is baked
+  const pendingPacks = new Set()
+  const bakedPacks = new Set()
+
+  async function doBuild() {
+    if (built) return
+    for (const [pack, list] of Object.entries(MANIFEST)) {
+      packs.add(pack)
+      want(list)
+      for (const item of list) {
+        const name = typeof item === 'string' ? item : item.name
+        packOf.set(name, pack)
+        packOf.set(name + '~m', pack)
+      }
+    }
+    const first = firstPacks(ctx).filter(pack => packs.has(pack))
+    const later = [...packs].filter(pack => !first.includes(pack))
+    const [loaded, bounds] = await Promise.all([
+      Promise.allSettled(first.map(pack => ctx.assets.load(PACK_URL(pack), { label: pack }))),
+      Promise.allSettled(later.map(pack => (NAMED_ONLY.has(pack) ? Promise.resolve(new Map()) : readPackBounds(PACK_URL(pack), { materials: MATERIALS, skip: SKIP_NODE })))),
+    ])
+    built = true
+    loaded.forEach((r, i) => {
+      if (r.status === 'rejected') console.warn('[scatter] pack missing:', first[i], r.reason && r.reason.message)
+    })
+    for (const pack of first) bakePack(pack)
+    bounds.forEach((r, i) => {
+      const pack = later[i]
+      if (r.status === 'rejected') {
+        console.warn('[scatter] pack missing:', pack, r.reason && r.reason.message)
+        return
+      }
+      pendingPacks.add(pack)
+      for (const [key, spec] of wanted) {
+        if (packOf.get(key) !== pack || models.has(key)) continue
+        const b = r.value.get(spec.name)
+        if (!b) continue
+        const box = spec.mirror
+          ? new THREE.Box3(new THREE.Vector3(-b.max[0], b.min[1], b.min[2]), new THREE.Vector3(-b.min[0], b.max[1], b.max[2]))
+          : new THREE.Box3(new THREE.Vector3(...b.min), new THREE.Vector3(...b.max))
+        proxies.set(key, { key, name: spec.name, spec, box, size: box.getSize(new THREE.Vector3()), proxy: true })
+      }
+    })
+    const system = ctx.systems.packs
+    const onLoaded = ({ pack }) => {
+      if (!pendingPacks.has(pack)) return
+      pendingPacks.delete(pack)
+      bakePack(pack)
+      wake(pack)
+    }
+    offPack = ctx.events.on('pack:loaded', onLoaded)
+    if (system) for (const pack of [...pendingPacks]) if (system.isLoaded(pack)) onLoaded({ pack })
+    // Without the streaming system (an isolation run) the rest is fetched in order, one at a time.
+    if (!system) {
+      ;(async () => {
+        for (const pack of [...pendingPacks]) {
+          await ctx.assets.load(PACK_URL(pack), { label: pack }).then(() => onLoaded({ pack }), () => {})
+        }
+      })()
+    }
+  }
+
+  /** Bake the models of one loaded pack into the batches (growing them as needed). */
+  function bakePack(pack) {
+    if (bakedPacks.has(pack)) return
+    bakedPacks.add(pack)
+    const bake = []
+    for (const [key, spec] of wanted) {
+      const owner = packOf.get(key)
+      if (models.has(key) || (owner !== undefined && owner !== pack)) continue
+      if (owner === undefined && !ctx.assets.has(spec.name)) continue
+      if (!ctx.assets.has(spec.name)) {
+        console.warn('[scatter] no model', spec.name)
+        continue
+      }
+      const mirror = Boolean(spec.mirror)
+      const node = ctx.assets.kit(spec.name)
+      const parts = bakeParts(node, mirror)
+      if (!parts.length) continue
+      const lods = []
+      for (const suffix of ['Lod1', 'Lod2']) {
+        if (ctx.assets.has(spec.name + suffix)) lods.push(bakeParts(ctx.assets.kit(spec.name + suffix), mirror))
+        else lods.push(null)
+      }
+      if (!lods[1] && spec.massing === 'tree') lods[1] = massingTree(parts)
+      else if (!lods[1] && spec.massing) lods[1] = [massingBox(parts)].filter(Boolean)
+      const box = new THREE.Box3()
+      for (const part of parts) {
+        part.geometry.computeBoundingBox()
+        box.union(part.geometry.boundingBox)
+      }
+      const size = box.getSize(new THREE.Vector3())
+      const model = {
+        key,
+        name: spec.name,
+        spec,
+        parts,
+        lods,
+        box,
+        size,
+        colliders: spec.colliders === false ? [] : bakeColliders(node, mirror),
+        shadow: spec.shadow !== false,
+        cull: spec.cull || 0,
+        lodNear: spec.lodNear || 0,
+        lodFar: spec.lodFar || 0,
+      }
+      models.set(key, model)
+      proxies.delete(key)
+      bake.push(model)
+    }
+    // room in each batch: grow the ones that exist, make the ones that do not
+    const need = new Map()
+    const batchKey = (model, material) => `${material}|${model.shadow ? 1 : 0}`
+    for (const model of bake) {
+      for (const set of [model.parts, ...model.lods.filter(Boolean)]) {
+        for (const part of set) {
+          const k = batchKey(model, part.material)
+          const e = need.get(k) || { v: 0, i: 0 }
+          e.v += part.geometry.attributes.position.count
+          e.i += part.geometry.index.count
+          need.set(k, e)
+        }
+      }
+    }
+    for (const [k, e] of need) {
+      const room = capacity.get(k)
+      if (room) {
+        room.v += e.v
+        room.i += e.i
+        batches.get(k).setGeometrySize(room.v, room.i)
+        continue
+      }
+      const [material, shadow] = k.split('|')
+      capacity.set(k, { v: e.v + 64, i: e.i + 192 })
+      const mesh = new THREE.BatchedMesh(INSTANCES[material] || 4000, e.v + 64, e.i + 192, ctx.materials.get(material))
+      mesh.frustumCulled = false
+      mesh.sortObjects = false
+      mesh.castShadow = shadow === '1' && (material === 'Matte' || material === 'Foliage' || material === 'Cloth')
+      mesh.receiveShadow = material !== 'Glow'
+      mesh.name = `scatter-${material}${shadow === '1' ? '' : '-flat'}`
+      if (material === 'Foliage' || material === 'Cloth') mesh.customDepthMaterial = ctx.materials.depth(material)
+      root.add(mesh)
+      batches.set(k, mesh)
+    }
+    for (const model of bake) {
+      for (const part of model.parts) part.mesh = batches.get(batchKey(model, part.material))
+      model.partTris = model.parts.map(part => [part.geometry.index.count / 3, ...model.lods.map(lod => { const m = lod && lod.find(p => p.material === part.material); return m ? m.geometry.index.count / 3 : 0 })])
+      model.partIds = model.parts.map(part => {
+        const mesh = part.mesh
+        const ids = [mesh.addGeometry(part.geometry)]
+        for (const lod of model.lods) {
+          // A LOD set has its own parts; match by material (a missing material hides the part at that level).
+          const match = lod && lod.find(p => p.material === part.material)
+          ids.push(match ? mesh.addGeometry(match.geometry) : -1)
+        }
+        return ids
+      })
+      // LOD sets can hold a material the base lacks (never drawn): ignored.
+    }
+    stats.models = models.size
+  }
+
+  /** Ask packs.js for the streamed packs where the plan places their models (nearest first). */
+  function wantPending() {
+    const system = ctx.systems.packs
+    if (!system || !pendingPacks.size) return
+    for (const chunk of chunks.values()) {
+      const seen = new Set()
+      for (const record of chunk.records) {
+        const pack = packOf.get(record.model)
+        if (!pack || seen.has(pack) || !pendingPacks.has(pack)) continue
+        seen.add(pack)
+        const [cx, cz] = chunk.key.split(',').map(Number)
+        system.want(pack, (cx + 0.5) * CHUNK, (cz + 0.5) * CHUNK)
+      }
+    }
+  }
+
+  /** Records that waited for a pack become instances in the chunks that are loaded now. */
+  function wake(pack) {
+    ctx.renderer.camera.getWorldPosition(eye)
+    settings()
+    for (const chunk of chunks.values()) {
+      if (!chunk.live || !chunk.waiting || !chunk.waiting.length) continue
+      const still = []
+      for (const record of chunk.waiting) {
+        if (packOf.get(record.model) !== pack) {
+          still.push(record)
+          continue
+        }
+        const inst = spawn(chunk, record)
+        if (inst) place(inst)
+      }
+      chunk.waiting = still
+    }
+  }
+
+  // ---- instances
+  /** @type {Set<object>} */
+  const live = new Set()
+  const owners = new Map() // `${chunkKey}` -> Set of instances (for unload)
+
+  function spawn(chunk, record) {
+    const model = models.get(record.model + (record.mirror ? '~m' : '')) || models.get(record.model)
+    if (!model) return null
+    const y = record.y ?? ctx.terrain.heightAt(record.x, record.z)
+    const sx = record.sx ?? record.scale ?? 1
+    const sy = record.sy ?? record.scale ?? 1
+    const sz = record.sz ?? record.scale ?? 1
+    _q.setFromAxisAngle(_up, record.yaw || 0)
+    _p.set(record.x, y - (record.sink ?? 0.05), record.z)
+    _s.set(sx, sy, sz)
+    _m.compose(_p, _q, _s)
+    const inst = { model, record, chunk, ids: [], lod: -2, shown: true, x: record.x, z: record.z, y, handles: [], rank: record.rank ?? 1 }
+    model.parts.forEach((part, k) => {
+      const mesh = part.mesh
+      const id = mesh.addInstance(model.partIds[k][0])
+      mesh.setMatrixAt(id, _m)
+      if (record.tint) mesh.setColorAt(id, _c.setRGB(record.tint[0], record.tint[1], record.tint[2]))
+      inst.ids.push(id)
+      stats.parts++
+    })
+    if (record.collide !== false && model.colliders.length && (record.collide || model.size.y > 1.2)) addColliders(inst, _m)
+    live.add(inst)
+    chunk.live.add(inst)
+    stats.instances++
+    return inst
+  }
+
+  function addColliders(inst, matrix) {
+    const R = ctx.RAPIER
+    const yaw = inst.record.yaw || 0
+    const sx = inst.record.sx ?? inst.record.scale ?? 1
+    const sy = inst.record.sy ?? inst.record.scale ?? 1
+    const sz = inst.record.sz ?? inst.record.scale ?? 1
+    const co = Math.cos(yaw)
+    const si = Math.sin(yaw)
+    for (const c of inst.model.colliders) {
+      const lx = c.c[0] * sx
+      const lz = c.c[2] * sz
+      const wx = inst.x + lx * co + lz * si
+      const wz = inst.z - lx * si + lz * co
+      const wy = inst.y - (inst.record.sink ?? 0.05) + c.c[1] * sy
+      let desc
+      if (c.shape === 'cyl') desc = R.ColliderDesc.cylinder(c.h[1] * sy, Math.max(c.h[0] * sx, c.h[2] * sz))
+      else desc = R.ColliderDesc.cuboid(c.h[0] * sx, c.h[1] * sy, c.h[2] * sz)
+      desc.setTranslation(wx, wy, wz)
+      desc.setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) })
+      desc.setCollisionGroups(ctx.physics.groups.world)
+      inst.handles.push(ctx.physics.addStatic(desc))
+      stats.colliders++
+    }
+  }
+
+  function despawn(inst) {
+    inst.model.parts.forEach((part, k) => part.mesh.deleteInstance(inst.ids[k]))
+    for (const handle of inst.handles) {
+      ctx.physics.remove(handle)
+      stats.colliders--
+    }
+    live.delete(inst)
+    stats.instances--
+    stats.parts -= inst.ids.length
+  }
+
+  function loadChunk(key) {
+    const chunk = chunks.get(key)
+    if (!chunk || chunk.live) return
+    chunk.live = new Set()
+    chunk.waiting = []
+    ctx.renderer.camera.getWorldPosition(eye)
+    settings()
+    for (const record of chunk.records) {
+      const inst = spawn(chunk, record)
+      if (inst) place(inst)
+      else if (pendingPacks.has(packOf.get(record.model))) chunk.waiting.push(record)
+    }
+  }
+
+  function unloadChunk(key) {
+    const chunk = chunks.get(key)
+    if (!chunk || !chunk.live) return
+    for (const inst of chunk.live) despawn(inst)
+    chunk.live = null
+    chunk.waiting = null
+  }
+
+  // ---- per-frame: LOD, culling distance and density
+  let lastX = NaN
+  let lastZ = NaN
+  let since = 1
+  let density = 1
+  let drawDistance = 600
+  let lodScale = 1
+  const eye = new THREE.Vector3()
+
+  function setShown(inst, shown) {
+    inst.model.parts.forEach((part, k) => part.mesh.setVisibleAt(inst.ids[k], shown))
+    inst.shown = shown
+  }
+
+  function settings() {
+    const s = ctx.quality.settings
+    density = s.scatterDensity
+    drawDistance = s.drawDistance
+    lodScale = s.lodScale
+  }
+
+  function place(inst) {
+    const model = inst.model
+    const dx = inst.x - eye.x
+    const dz = inst.z - eye.z
+    const d = Math.hypot(dx, dz)
+    const cull = Math.min(drawDistance, model.cull || drawDistance)
+    let want = -1
+    if (inst.rank <= density && d < cull) {
+      const near = (model.lodNear || 60) * lodScale
+      const far = (model.lodFar || 160) * lodScale
+      want = d < near ? 0 : d < far ? 1 : 2
+      // a model with only a massing box jumps straight to it
+      if (want === 1 && !model.lods[0] && model.lods[1]) want = 2
+    }
+    if (inst.nearHidden) want = -1
+    if (want === inst.lod) return
+    inst.lod = want
+    if (want < 0) {
+      if (inst.shown) setShown(inst, false)
+      return
+    }
+    let any = false
+    const hasLod1 = Boolean(model.lods[0])
+    const hasLod2 = Boolean(model.lods[1])
+    model.parts.forEach((part, k) => {
+      const ids = model.partIds[k]
+      let g
+      if (want === 0) g = ids[0]
+      else if (want === 1) g = hasLod1 ? ids[1] : ids[0]
+      else if (hasLod2) g = ids[2]
+      else g = hasLod1 && ids[1] !== -1 ? ids[1] : ids[0]
+      if (g === -1) {
+        part.mesh.setVisibleAt(inst.ids[k], false)
+      } else {
+        part.mesh.setGeometryIdAt(inst.ids[k], g)
+        part.mesh.setVisibleAt(inst.ids[k], true)
+        any = true
+      }
+    })
+    inst.shown = any
+  }
+
+  function refresh() {
+    settings()
+    for (const inst of live) place(inst)
+  }
+
+  let lastTick = -1
+  function tick(dt) {
+    if (!built) return
+    const now = performance.now()
+    if (now - lastTick < 4) return
+    lastTick = now
+    ctx.renderer.camera.getWorldPosition(eye)
+    hideAroundEye()
+    since += dt
+    if (since < UPDATE_EVERY) return
+    if (Math.hypot(eye.x - lastX, eye.z - lastZ) < UPDATE_MOVE && since < UPDATE_EVERY * 5) return
+    since = 0
+    lastX = eye.x
+    lastZ = eye.z
+    refresh()
+  }
+
+  /** Instances hidden because the camera stands inside them. */
+  const nearHidden = new Set()
+
+  /** True when the eye lies inside the instance's box (its own yaw and scale), grown by NEAR_MARGIN. */
+  function holdsEye(inst) {
+    const box = inst.model.box
+    if (!box || box.isEmpty()) return false
+    const r = inst.record
+    const dx = eye.x - inst.x
+    const dz = eye.z - inst.z
+    if (Math.abs(dx) > NEAR_REACH || Math.abs(dz) > NEAR_REACH) return false
+    const yaw = r.yaw || 0
+    const c = Math.cos(yaw)
+    const sn = Math.sin(yaw)
+    // into the instance's frame: undo the yaw, then the scale
+    const sx = r.sx ?? r.scale ?? 1
+    const sy = r.sy ?? r.scale ?? 1
+    const sz = r.sz ?? r.scale ?? 1
+    const lx = (c * dx - sn * dz) / sx
+    const lz = (sn * dx + c * dz) / sz
+    const ly = (eye.y - (inst.y - (r.sink ?? 0.05))) / sy
+    return (
+      lx > box.min.x - NEAR_MARGIN / sx && lx < box.max.x + NEAR_MARGIN / sx &&
+      lz > box.min.z - NEAR_MARGIN / sz && lz < box.max.z + NEAR_MARGIN / sz &&
+      ly > box.min.y - NEAR_MARGIN / sy && ly < box.max.y + NEAR_MARGIN / sy
+    )
+  }
+
+  function hideAroundEye() {
+    for (const inst of nearHidden) {
+      if (live.has(inst) && holdsEye(inst)) continue
+      nearHidden.delete(inst)
+      inst.nearHidden = false
+      if (live.has(inst)) {
+        inst.lod = -2
+        place(inst)
+      }
+    }
+    for (const inst of live) {
+      if (inst.nearHidden || !inst.shown || !holdsEye(inst)) continue
+      inst.nearHidden = true
+      nearHidden.add(inst)
+      inst.lod = -2
+      place(inst)
+    }
+  }
+
+  function forceRefresh() {
+    lastX = NaN
+    since = 1
+    for (const inst of live) inst.lod = -2
+    ctx.renderer.camera.getWorldPosition(eye)
+    refresh()
+  }
+
+  // ---- chunk events
+  const offLoad = ctx.events.on('chunk:load', ({ key }) => {
+    if (!built) return
+    generate()
+    // The chunks of the plan are 128 m squares like core/chunks.js's, so the keys agree.
+    loadChunk(key)
+  })
+  const offUnload = ctx.events.on('chunk:unload', ({ key }) => unloadChunk(key))
+  const offQuality = ctx.events.on('quality:change', () => forceRefresh())
+
+  /** Triangles drawn by the scatter now (before the shadow pass doubles the casters), by owner. */
+  function drawn() {
+    const out = { total: 0 }
+    for (const inst of live) {
+      if (!inst.shown || inst.lod < 0) continue
+      const model = inst.model
+      const level = inst.lod === 2 ? (model.lods[1] ? 2 : model.lods[0] ? 1 : 0) : inst.lod === 1 ? (model.lods[0] ? 1 : 0) : 0
+      let tris = 0
+      model.partTris.forEach(t => { tris += t[level] || 0 })
+      out[inst.record.owner] = (out[inst.record.owner] || 0) + tris
+      out.total += tris
+    }
+    return out
+  }
+
+  function loaded() {
+    return [...chunks.values()].filter(c => c.live).length
+  }
+
+  function dispose() {
+    offLoad()
+    offUnload()
+    offQuality()
+    if (offPack) offPack()
+    for (const inst of [...live]) despawn(inst)
+    for (const mesh of batches.values()) {
+      scene.remove(mesh)
+      mesh.dispose()
+    }
+    scene.remove(root)
+  }
+
+  return {
+    root,
+    plan,
+    excl,
+    models,
+    batches,
+    stats: () => ({ ...stats, drawn: drawn(), chunksLoaded: loaded(), chunksPlanned: chunks.size, batches: batches.size, density, drawDistance }),
+    prepare,
+    build,
+    generate,
+    tick,
+    forceRefresh,
+    loadChunk,
+    unloadChunk,
+    live,
+    // A model whose pack still streams answers with its bounds only ({ box, size, proxy: true }).
+    model: name => models.get(name) || proxies.get(name),
+    has: name => models.has(name) || proxies.has(name),
+    pending: () => [...pendingPacks],
+    rng: (label, base = seed) => createRng(hashSeed(base, label)),
+    dispose,
+  }
+}
+
+/**
+ * The packs loaded before the first frame: the country of the spawn point (a
+ * ?at= site or point, else the courtyard gate). The rest streams.
+ */
+function firstPacks(ctx) {
+  const at = ctx.config.flags.at
+  let x
+  let z
+  if (at && Number.isFinite(at.x)) [x, z] = [at.x, at.z]
+  else if (at && at.site) {
+    const site = ctx.layout.sites.find(entry => entry.id === at.site)
+    if (site) [x, z] = [site.arrive.x, site.arrive.z]
+  }
+  if (x === undefined && ctx.layout.spawn) [x, z] = [ctx.layout.spawn.x, ctx.layout.spawn.z]
+  const w = x !== undefined && ctx.terrain && ctx.terrain.biomeAt ? ctx.terrain.biomeAt(x, z).w : 0
+  return w < 0.5 ? ['india'] : ['usa']
+}
+
+/** Instance capacity of each material's batch (houses use 4 to 5 materials, so Matte is the largest). */
+const INSTANCES = { Matte: 14000, Foliage: 7000, Cloth: 1500, Glass: 2500, Glow: 2500, Gold: 600 }
+
+/** Exclusion shapes of the sites' pieces, spurs and arrival points (the blockout's own rules); once per scatter. */
+export function reserveSites(ctx, scatter) {
+  if (scatter.reserved) return
+  scatter.reserved = true
+  const { layout, route } = ctx
+  for (const site of layout.sites) {
+    for (const piece of site.pieces) {
+      if (piece.run || !piece.size) continue
+      const [w, d] = piece.size
+      if (Math.max(w, d) <= 2) continue
+      let x = piece.x
+      let z = piece.z
+      if (piece.at) {
+        const pose = route.poseAt(piece.at.s, piece.at.offset)
+        x = pose.x
+        z = pose.z
+      }
+      if (x === undefined) continue
+      scatter.excl.obb(x, z, piece.facing || 0, w / 2, d / 2, 'site')
+    }
+    scatter.excl.circle(site.arrive.x, site.arrive.z, 4.5, 'site')
+  }
+  // the whole spur, not only its control points (houses stood across the mouth of the India Gate avenue)
+  for (const spur of layout.spurs) {
+    const pts = spur.points || []
+    const r = (spur.width || 5) / 2 + 3
+    for (let i = 0; i < pts.length; i++) {
+      scatter.excl.circle(pts[i][0], pts[i][1], r, 'spur')
+      if (i === 0) continue
+      const [ax, az] = pts[i - 1]
+      const [bx, bz] = pts[i]
+      const n = Math.ceil(Math.hypot(bx - ax, bz - az) / 3)
+      for (let k = 1; k < n; k++) scatter.excl.circle(ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n, r, 'spur')
+    }
+  }
+}

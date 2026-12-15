@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    .g { fill: #1B1915 } .t { fill: #C9A227 } .r { stroke: #C9A227 }
+    @media (prefers-color-scheme: dark) { .g { fill: #000 } .f { stroke: #C9A227 } }
+  </style>
+  <rect class="g f" x=".5" y=".5" width="31" height="31" rx="3" stroke="none"/>
+  <text class="t" x="16" y="21.6" text-anchor="middle" font-family="'Iowan Old Style','Palatino Linotype',Palatino,Georgia,serif" font-size="16" font-weight="700" letter-spacing=".3">KP</text>
+  <path class="r" d="M8 25.2h16" stroke-width="1.2" fill="none"/>
+</svg>

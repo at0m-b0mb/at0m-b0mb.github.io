@@ -1,0 +1,14 @@
+/* HUMANS */
+Name: Kailash Parshad
+Handle: at0m-b0mb
+Site: https://at0m-b0mb.github.io/
+
+/* THE SITE */
+Standards: HTML, CSS and JavaScript (ES modules), written by hand. No framework, no build step, no analytics.
+Typefaces: Cormorant Garamond (names, figures, headings), Inter (reading), JetBrains Mono (dates, code, the terminal)
+Palette: warm paper #F3F1EC with white sheets; deep brass #7A5C14 for words, bright gold #C9A227 for marks that carry none; true black in dark mode
+Tools: three.js (the laptop and the world), Rapier (the world's physics), Blender (the models)
+
+/* A LAST THING */
+Claim code: hello, humans
+Enter it in the terminal on the home page: claim <code>

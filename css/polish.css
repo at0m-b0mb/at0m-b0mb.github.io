@@ -1,0 +1,88 @@
+/*
+  polish.css - the finishing layer of the portfolio page (js/polish.js builds the pieces; this file styles them).
+  Kept apart from site.css so it can be removed in one line. It keeps that file's rules: only transform, opacity
+  and colour move, nothing loops, no blend modes, filters or sticky elements, and everything is off for
+  reduced motion and the pointer-only parts are off for touch.
+*/
+
+/* ---------- the cursor: a ring and a dot, pointer devices only ---------- */
+.kp-cur, .kp-dot { position: fixed; left: 0; top: 0; z-index: 90; pointer-events: none; opacity: 0; will-change: transform; }
+.kp-cur { width: 2.4rem; height: 2.4rem; margin: -1.2rem 0 0 -1.2rem; border: 1px solid var(--shine); border-radius: 50%; transition: opacity var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out); }
+.kp-cur > i { position: absolute; inset: 0; border-radius: 50%; background: var(--shine); opacity: 0; transform: scale(.4); transition: transform var(--dur-2) var(--ease-out), opacity var(--dur-2) var(--ease-out); }
+.kp-dot { width: .38rem; height: .38rem; margin: -.19rem 0 0 -.19rem; border-radius: 50%; background: var(--shine); transition: opacity var(--dur-2) var(--ease-out); }
+html.kp-cursor-on .kp-cur, html.kp-cursor-on .kp-dot { opacity: 1; }
+.kp-cur[data-state="link"] > i { opacity: .2; transform: scale(1.15); }
+.kp-cur[data-state="link"] { border-color: var(--brass); }
+.kp-cur[data-state="drag"] > i { opacity: .1; transform: scale(1); }
+.kp-cur[data-state="text"] { opacity: 0 !important; }
+.kp-cur[data-down] > i { opacity: .38; transform: scale(.7); }
+
+/* ---------- the pointer light on the hero ---------- */
+.hero { position: relative; }
+.hero > .wrap { position: relative; z-index: 1; }
+.kp-spot {
+  position: absolute; left: 0; top: 0; z-index: 0; pointer-events: none;
+  width: 54rem; height: 54rem; margin: -27rem 0 0 -27rem; border-radius: 50%;
+  background: radial-gradient(circle at center, color-mix(in srgb, var(--shine) 15%, transparent) 0%, transparent 62%);
+  opacity: 0; transition: opacity var(--dur-4) var(--ease-out);
+}
+html.kp-spot-on .kp-spot { opacity: 1; }
+
+/* ---------- the band: the three roles in large type, moved by the scroll (not looped) ---------- */
+.kp-band { position: relative; padding-block: clamp(2rem, 1rem + 4vw, 4.5rem); border-block: 1px solid var(--rule); overflow: clip; user-select: none; -webkit-user-select: none; }
+.kp-band .row { display: flex; width: max-content; align-items: center; gap: clamp(1.2rem, 3vw, 3rem); white-space: nowrap; will-change: transform; }
+.kp-band .row + .row { margin-top: clamp(.2rem, .6vw, .6rem); }
+.kp-band .word { font-family: var(--serif); font-weight: 500; font-size: clamp(2.6rem, 1.2rem + 7vw, 7.5rem); line-height: 1.02; letter-spacing: -.012em; color: var(--ink); }
+.kp-band .row-b .word { color: var(--ink-3); opacity: .6; font-style: italic; }
+.kp-band .gem { width: clamp(.6rem, 1vw, 1rem); height: clamp(.6rem, 1vw, 1rem); flex: none; background: var(--shine); transform: rotate(45deg); }
+
+/* ---------- rows answer the pointer ---------- */
+.entry, .work, .repo { position: relative; }
+.entry::after, .work::after, .repo::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: var(--shine); transform: scaleX(0); transform-origin: left center; transition: transform var(--dur-4) var(--ease-out); pointer-events: none; }
+@media (hover: hover) {
+  .entry:hover::after, .work:hover::after, .repo:hover::after { transform: scaleX(1); }
+  .entry .e-title { transition: transform var(--dur-3) var(--ease-out), color var(--dur-2) var(--ease-out); }
+  .entry:hover .e-title { transform: translateX(.45rem); }
+  .repo .repo-name { display: inline-block; transition: transform var(--dur-3) var(--ease-out), color var(--dur-2) var(--ease-out); }
+  .repo:hover .repo-name { transform: translateX(.4rem); color: var(--brass); }
+  .work:hover .w-no { color: var(--brass); }
+}
+
+/* the primary button: the gold arrives from the left (transform only) */
+.btn-primary { position: relative; overflow: hidden; isolation: isolate; }
+.btn-primary::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--shine); transform: translateX(-101%); transition: transform var(--dur-3) var(--ease-out); }
+@media (hover: hover) {
+  .btn-primary:hover { background: var(--ink); color: #1B1915; }
+  .btn-primary:hover::before { transform: none; }
+}
+
+/* the portrait settles in (transform and opacity only) */
+html.motion-armed .portrait img { transition: transform 1.4s var(--ease-out); }
+html.motion-armed .portrait:not(.is-in) img { transform: scale(1.1); }
+
+/* ---------- the way into the world: a gold circle grows from the click ---------- */
+.kp-iris { position: fixed; z-index: 120; left: 0; top: 0; width: 2rem; height: 2rem; margin: -1rem 0 0 -1rem; border-radius: 50%; background: var(--shine); pointer-events: none; transform: scale(0); transition: transform .62s cubic-bezier(.65, 0, .25, 1); }
+.kp-iris.go { transform: scale(var(--grow, 160)); }
+
+/* ---------- the navigation underline glides from one item to the next ---------- */
+.nav ul { position: relative; }
+.nav[data-glide] a::after { display: none; }
+.nav-glide { position: absolute; left: 0; bottom: .6rem; width: 100px; height: 1px; background: var(--brass); transform-origin: 0 50%; transform: translateX(0) scaleX(0); transition: transform var(--dur-3) var(--ease-out); pointer-events: none; }
+
+/* pictures settle as their row arrives */
+html.motion-armed .w-cover img, html.motion-armed .video-thumb img { transition: transform 1.3s var(--ease-out); }
+html.motion-armed [data-reveal]:not(.is-in) .w-cover img, html.motion-armed [data-reveal]:not(.is-in) .video-thumb img { transform: scale(1.08); }
+
+/* the contact lines lean into the pointer */
+@media (hover: hover) {
+  .contact-list .link { transition: transform var(--dur-3) var(--ease-out), color var(--dur-2) var(--ease-out); }
+  .contact-list li:hover .link { transform: translateX(.4rem); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-glide { display: none !important; }
+  .nav[data-glide] a::after { display: block; }
+  .kp-cur, .kp-dot, .kp-spot, .kp-iris { display: none !important; }
+  .kp-band .row { transform: none !important; }
+}
+@media print { .kp-cur, .kp-dot, .kp-spot, .kp-band, .kp-iris { display: none !important; } }

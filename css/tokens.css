@@ -1,0 +1,197 @@
+/*
+  Design tokens: warm paper and gold.
+  Shared by the portfolio (index.html, 404.html) and the world's interface (world/).
+  Only custom properties live here, so importing this file changes nothing by itself.
+
+  Theme model
+    :root                       light (the default)
+    @media dark + no choice     dark, when the visitor's system asks for it ("Auto")
+    [data-theme="light"|"dark"] an explicit choice stored by js/site.js as kp.theme
+
+  Gold, two tokens, never one
+    --brass   deep gold that can carry small text (5.5:1 on paper, 10.3:1 on black)
+    --shine   bright gold for marks that carry no words: rules, bullets, the monogram,
+              chart marks. It never carries text on paper (2.1:1).
+    --focus   the focus ring: a darker gold in light (4.4:1 on paper, above the 3:1
+              non-text floor), the shine in dark (8.7:1 on black).
+
+  Contrast (WCAG 2.x, computed; see the colophon)
+    light  ink 15.6  ink-2 8.4  ink-3 6.1  brass 5.5   on paper #F3F1EC
+    dark   ink 18.2  ink-2 12.7 ink-3 8.4  brass 10.3  on black #000000
+*/
+
+:root {
+  color-scheme: light;
+
+  /* ground and surfaces */
+  --paper: #F3F1EC;
+  --paper-2: #E9E5DC;          /* sunken plate, alternate rows */
+  --card: #FFFFFF;             /* raised sheet */
+  --rule: #DAD4C8;             /* hairline */
+  --rule-strong: #B9B1A2;      /* hairline that must be seen: plate frames, axes */
+
+  /* text */
+  --ink: #1B1915;
+  --ink-2: #4A453D;            /* secondary copy */
+  --ink-3: #5F594F;            /* metadata, captions */
+  --on-ink: #F3F1EC;           /* text on an ink fill (primary button) */
+
+  /* gold */
+  --brass: #7A5C14;
+  --shine: #C9A227;
+  --focus: #8F6B10;
+  --gold-wash: #F1E8CF;        /* a faint gold field behind a selected chip; carries ink text */
+
+  /* the dark band (the world entrance) looks the same in both themes */
+  --band: #14120F;
+  --band-ink: #F2EEE6;
+  --band-ink-2: #C9C2B8;
+  --band-brass: #D4B25A;
+  --band-rule: #34302A;
+
+  /* the laptop drawing and the 3D aluminium tint */
+  --metal: #D9D7D2;
+  --metal-2: #BDBAB3;
+  --metal-edge: #8E8A82;
+  --metal-hex: #c9c8c4;        /* read by js/hero3d.js for the Aluminium material */
+  --glass: #0B0B0C;
+  --screen: #0E0D0B;
+  --screen-ink: #E9E3D6;
+  --screen-dim: #9C968B;
+  --screen-gold: #D9B54E;
+
+  --shadow-plate: 0 1px 0 rgba(27, 25, 21, .04);
+  --scrim: rgba(20, 18, 15, .42);   /* behind an open dialog only */
+
+  /* type families */
+  --serif: "Cormorant Garamond", "Cormorant Fallback", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --sans: "Inter", "Inter Fallback", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: "JetBrains Mono", "JetBrains Fallback", ui-monospace, Menlo, Consolas, monospace;
+
+  /* type scale: fluid, monotonic from 320 to 2560 px */
+  --fs-name: clamp(3.5rem, 1.1rem + 11vw, 11.5rem);
+  --fs-display: clamp(2.875rem, 1.45rem + 6vw, 8.25rem);
+  --fs-title: clamp(1.875rem, 1.3rem + 2.1vw, 3.25rem);
+  --fs-h3: clamp(1.375rem, 1.18rem + .75vw, 1.875rem);
+  --fs-lede: clamp(1.375rem, 1.1rem + 1.05vw, 2.125rem);
+  --fs-body: clamp(1rem, .965rem + .17vw, 1.125rem);
+  --fs-small: .9375rem;
+  --fs-meta: .8125rem;
+  --fs-micro: .75rem;
+
+  --lh-tight: 1.04;
+  --lh-head: 1.12;
+  --lh-body: 1.62;
+  --track-caps: .14em;         /* tracked small capitals for labels */
+  --measure: 60ch;
+
+  /* space */
+  --sp-1: .25rem;
+  --sp-2: .5rem;
+  --sp-3: .75rem;
+  --sp-4: 1rem;
+  --sp-5: 1.5rem;
+  --sp-6: 2rem;
+  --sp-7: 3rem;
+  --sp-8: 4.5rem;
+  --sp-9: 7rem;
+  --gutter: clamp(1.25rem, .6rem + 3.4vw, 4.5rem);   /* page margin */
+  --col-gap: clamp(1rem, .5rem + 1.6vw, 2rem);
+  --section-y: clamp(5rem, 3rem + 6.5vw, 10rem);
+  --page-max: 112rem;
+  --header-h: 3.5rem;          /* 56 px at 100 % */
+
+  /* shape */
+  --radius-0: 0;
+  --radius-1: 2px;
+  --radius-2: 4px;
+  --radius-3: 6px;
+  --hair: 1px;
+
+  /* motion: one language for the page and the world */
+  --ease-out: cubic-bezier(.2, .7, .1, 1);       /* entrances */
+  --ease-in-out: cubic-bezier(.65, 0, .35, 1);   /* hairlines, sweeps, the lid */
+  --ease-press: cubic-bezier(.3, 0, .2, 1);      /* hover and press */
+  --dur-1: 140ms;              /* press, hover */
+  --dur-2: 320ms;              /* small state changes */
+  --dur-3: 720ms;              /* reveals */
+  --dur-4: 1100ms;             /* the opening sequence */
+  --stagger: 70ms;
+  --dist-1: .375rem;
+  --dist-2: 1.25rem;
+  --dist-mask: 105%;           /* a line rising out of its mask */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --paper: #000000;
+    --paper-2: #0B0A09;
+    --card: #121110;
+    --rule: #2A2723;
+    --rule-strong: #4A453E;
+    --ink: #F2EEE6;
+    --ink-2: #CFC8BE;
+    --ink-3: #ABA398;
+    --on-ink: #000000;
+    --brass: #D4B25A;
+    --shine: #C9A227;
+    --focus: #C9A227;
+    --gold-wash: #2A2312;
+    --band: #12100D;
+    --band-rule: #34302A;
+    --metal: #2E2D2C;
+    --metal-2: #1F1E1D;
+    --metal-edge: #4D4B48;
+    --metal-hex: #2b2a29;
+    --shadow-plate: none;
+    --scrim: rgba(0, 0, 0, .66);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #000000;
+  --paper-2: #0B0A09;
+  --card: #121110;
+  --rule: #2A2723;
+  --rule-strong: #4A453E;
+  --ink: #F2EEE6;
+  --ink-2: #CFC8BE;
+  --ink-3: #ABA398;
+  --on-ink: #000000;
+  --brass: #D4B25A;
+  --shine: #C9A227;
+  --focus: #C9A227;
+  --gold-wash: #2A2312;
+  --band: #12100D;
+  --band-rule: #34302A;
+  --metal: #2E2D2C;
+  --metal-2: #1F1E1D;
+  --metal-edge: #4D4B48;
+  --metal-hex: #2b2a29;
+  --shadow-plate: none;
+  --scrim: rgba(0, 0, 0, .66);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-1: 0ms;
+    --dur-2: 0ms;
+    --dur-3: 0ms;
+    --dur-4: 0ms;
+    --stagger: 0ms;
+    --dist-1: 0;
+    --dist-2: 0;
+    --dist-mask: 0;
+  }
+}
+
+/* a cross-document view transition between the page and the world (both import this file) */
+@view-transition { navigation: auto; }
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-old(root) { animation: kp-vt-out var(--dur-3) var(--ease-in-out) both; }
+  ::view-transition-new(root) { animation: kp-vt-in var(--dur-3) var(--ease-out) both; }
+  @keyframes kp-vt-out { to { opacity: 0; transform: scale(.985); } }
+  @keyframes kp-vt-in { from { opacity: 0; transform: scale(1.012); } }
+}

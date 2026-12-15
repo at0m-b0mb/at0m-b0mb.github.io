@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" role="img" aria-label="KP">
+  <rect x=".5" y=".5" width="39" height="39" rx="2" fill="none" stroke="#C9A227"/>
+  <text x="20" y="27.2" text-anchor="middle" font-family="'Cormorant Garamond','Iowan Old Style',Palatino,Georgia,serif" font-size="19" font-weight="700" fill="#7A5C14">KP</text>
+  <path d="M9 31.5h22" stroke="#C9A227" stroke-width="1"/>
+</svg>

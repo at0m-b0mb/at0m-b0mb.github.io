@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Zoom stays the visitor's: no user-scalable, no maximum-scale. -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>KP · the world</title>
+<meta name="description" content="A drive from a courtyard house in Delhi to a harbour in Baltimore, past the places everyone knows. Each stop holds one part of the portfolio; all of it is also on the portfolio page.">
+<meta name="color-scheme" content="light dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="The drive">
+<link rel="apple-touch-icon" href="../assets/img/app-icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#F3F1EC" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<!-- Inline, so the browser never asks the server for /favicon.ico. -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%231A1814'/%3E%3Ctext x='16' y='22.5' font-family='Georgia,serif' font-size='17' font-weight='700' fill='%23F3F1EC' text-anchor='middle'%3EKP%3C/text%3E%3C/svg%3E">
+
+<!-- A theme chosen on the portfolio page applies here too; without one the page follows the system. -->
+<script>
+  try {
+    var theme = localStorage.getItem('kp.theme')
+    if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme
+  } catch (error) {}
+</script>
+
+<link rel="stylesheet" href="css/world.css">
+<link rel="stylesheet" href="css/garage.css">
+<noscript><style>
+  .loader__bar, .loader__status, .loader .loader__enter[hidden] { display: none !important }
+  .loader__nojs { display: block }
+  .loader__exit { display: inline-flex }
+</style></noscript>
+
+<!-- The one third-party request. It never blocks first paint: the fallback stacks carry the page until the faces arrive. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&amp;family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "../vendor/three/build/three.module.js",
+    "three/addons/": "../vendor/three/addons/",
+    "rapier": "../vendor/rapier/rapier.js"
+  }
+}
+</script>
+<link rel="modulepreload" href="js/main.js">
+<link rel="modulepreload" href="js/config.js">
+<link rel="modulepreload" href="js/core/events.js">
+<link rel="modulepreload" href="js/core/views.js">
+<link rel="modulepreload" href="js/ui/loader.js">
+<link rel="modulepreload" href="../vendor/three/build/three.module.js">
+<link rel="modulepreload" href="../vendor/three/build/three.core.js">
+<link rel="modulepreload" href="../vendor/rapier/rapier.js">
+<link rel="modulepreload" href="js/core/renderer.js">
+<link rel="modulepreload" href="js/core/loop.js">
+<link rel="modulepreload" href="js/core/quality.js">
+<link rel="modulepreload" href="js/core/materials.js">
+<link rel="modulepreload" href="js/core/assets.js">
+<link rel="modulepreload" href="js/core/input.js">
+<link rel="modulepreload" href="js/core/physics.js">
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+
+<a class="skip" id="skip" href="../index.html">Skip to the portfolio</a>
+
+<canvas id="world" role="img" aria-label="A world to drive through in a small car, from a Delhi courtyard to the Capitol. Everything in it is also on the portfolio page.">
+  This page draws a world in three dimensions and needs a browser that can do that.
+  Everything on it is also on the <a href="../index.html">portfolio page</a>.
+</canvas>
+
+<div id="ui"></div>
+
+<div class="loader" id="loader" data-state="loading">
+  <div class="loader__panel">
+    <p class="loader__mark" aria-hidden="true">KP</p>
+    <h1 class="visually-hidden">The world: a drive from India to the USA</h1>
+    <div class="loader__bar" id="loader-bar" role="progressbar" aria-label="Loading" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <span class="loader__fill" id="loader-fill"></span>
+      <svg class="loader__route" viewBox="0 0 300 52" aria-hidden="true" focusable="false">
+        <path class="loader__track" d="M8 34 C 52 34, 62 12, 112 14 S 172 36, 212 28 S 262 8, 292 10"/>
+        <path class="loader__drawn" d="M8 34 C 52 34, 62 12, 112 14 S 172 36, 212 28 S 262 8, 292 10" pathLength="1"/>
+        <circle class="loader__end" cx="8" cy="34" r="3"/>
+        <circle class="loader__end" cx="292" cy="10" r="3"/>
+        <text class="loader__place" x="8" y="48">INDIA</text>
+        <text class="loader__place" x="292" y="30" text-anchor="end">USA</text>
+      </svg>
+    </div>
+    <p class="loader__status" id="loader-status" role="status">Loading the world</p>
+    <p class="loader__nojs">This world needs JavaScript. Everything in it is also on the portfolio page.</p>
+    <p class="loader__actions">
+      <button class="button loader__enter" id="loader-enter" type="button" hidden>Start the drive</button>
+      <a class="button loader__exit" id="loader-exit" href="../index.html">Open the portfolio</a>
+    </p>
+    <p class="loader__detail" id="loader-detail" hidden></p>
+  </div>
+</div>
+
+</body>
+</html>

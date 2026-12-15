@@ -1,0 +1,1897 @@
+/*
+ * The world page: design tokens, page frame, loader and start gate, and the
+ * few interface pieces every system shares.
+ *
+ * House style: warm paper, white cards, ink, hairline rules and one accent,
+ * gold. Two golds on purpose: --brass is deep enough to be read as text,
+ * --shine is bright and only for marks that carry no words. The dark scheme is
+ * true black with warm off-white ink.
+ *
+ * Zoom: nothing here may tear under a pinch. No fixed full-viewport layer with
+ * a pattern, no backdrop-filter, no blend modes, no fixed backgrounds, no
+ * permanent will-change. Sizes are rem, so browser zoom scales all of it.
+ */
+
+/* ------------------------------------------------------------------ tokens */
+
+:root {
+  /* Light values first: browsers without light-dark() stay on them. */
+  --paper: #F3F1EC;
+  --card: #FFFFFF;
+  --ink: #1A1814;
+  --ink-soft: #5C564C;
+  --rule: #D8D2C4;
+  --brass: #7A5C14;
+  --shine: #C9A227;
+
+  --font-serif: "Cormorant Garamond", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --font-sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+
+  /* 4-point rhythm */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+
+  --radius: 3px;
+  --hairline: 1px;
+  --fade: 0.45s;
+
+  --layer-ui: 1;
+  --layer-loader: 2;
+  --layer-skip: 3;
+}
+
+@supports (color: light-dark(#000, #fff)) {
+  :root {
+    color-scheme: light dark;
+    --paper: light-dark(#F3F1EC, #000000);
+    --card: light-dark(#FFFFFF, #121110);
+    --ink: light-dark(#1A1814, #F2EEE6);
+    --ink-soft: light-dark(#5C564C, #C2BBB1);
+    --rule: light-dark(#D8D2C4, #33302A);
+    --brass: light-dark(#7A5C14, #D9B44A);
+    --shine: light-dark(#C9A227, #D9B44A);
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; }
+}
+
+/* -------------------------------------------------------------- page frame */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  height: 100%;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  position: relative;
+  height: 100%;
+  height: 100dvh;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 1rem/1.5 var(--font-sans);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/*
+ * The canvas is the only place where gestures belong to the world: a pinch
+ * here moves the camera. Everywhere else the page zooms as usual.
+ */
+#world {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  outline: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#world:active {
+  cursor: grabbing;
+}
+
+/* Interface systems append their own roots here; the empty layer lets input through. */
+#ui {
+  position: absolute;
+  inset: 0;
+  z-index: var(--layer-ui);
+  pointer-events: none;
+}
+
+#ui > * {
+  pointer-events: auto;
+}
+
+/* Full-screen layers: only the controls inside them take taps. Without this the rule above outranks their own
+   "none", and the driving layer swallows every tap on the bar and every drag on the picture. */
+#ui > .w-hud,
+#ui > .wt {
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------- shared parts */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0 var(--space-8);
+  border: var(--hairline) solid var(--ink);
+  border-radius: var(--radius);
+  background: var(--ink);
+  color: var(--paper);
+  font: 500 0.8125rem/1 var(--font-sans);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.button:hover {
+  background: transparent;
+  color: var(--ink);
+}
+
+.button:focus-visible,
+.skip:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 3px;
+}
+
+/* An opaque plate for words that sit over the bright world. */
+.plate {
+  border: var(--hairline) solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--ink);
+}
+
+.kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 0.1em 0.4em;
+  border: var(--hairline) solid var(--rule);
+  border-bottom-width: 2px;
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--ink);
+  font: 500 0.75rem/1.4 var(--font-mono);
+  text-align: center;
+}
+
+/*
+ * The way back to the portfolio: first in the tab order and always on screen.
+ * A HUD that offers its own link sets <html data-hud> and this one steps aside.
+ */
+.skip {
+  position: absolute;
+  z-index: var(--layer-skip);
+  top: max(var(--space-4), env(safe-area-inset-top));
+  left: max(var(--space-4), env(safe-area-inset-left));
+  padding: var(--space-2) var(--space-3);
+  border: var(--hairline) solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--ink);
+  font: 500 0.8125rem/1.2 var(--font-sans);
+  text-decoration: none;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.skip:hover {
+  border-color: var(--brass);
+  color: var(--brass);
+}
+
+html[data-hud] .skip {
+  display: none;
+}
+
+/* -------------------------------------------------- loader and start gate */
+
+/*
+ * While loading this is a plain page in the paper colour. When the world is
+ * ready the page colour clears and the panel becomes an opaque plate, so the
+ * world turns slowly behind the Start button.
+ */
+.loader {
+  position: absolute;
+  inset: 0;
+  z-index: var(--layer-loader);
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  padding: 4.5rem var(--space-6) var(--space-8);
+  background-color: var(--paper);
+  transition: opacity var(--fade) ease, background-color 0.9s ease;
+}
+
+.loader[data-state="ready"],
+.loader[data-state="hidden"] {
+  background-color: transparent;
+}
+
+.loader[data-state="hidden"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.loader__panel {
+  width: min(100%, 24rem);
+  padding: var(--space-8) var(--space-8) var(--space-6);
+  border: var(--hairline) solid transparent;
+  border-radius: var(--radius);
+  text-align: center;
+  transition: background-color var(--fade) ease, border-color var(--fade) ease;
+}
+
+.loader[data-state="ready"] .loader__panel,
+.loader[data-state="hidden"] .loader__panel {
+  border-color: var(--rule);
+  background-color: var(--card);
+}
+
+.loader__mark {
+  margin: 0 0 var(--space-6);
+  font: 600 4.5rem/1 var(--font-serif);
+  letter-spacing: 0.06em;
+  /* Tracking adds space after the last letter: pull the pair back to the centre. */
+  text-indent: 0.06em;
+}
+
+.loader__bar {
+  position: relative;
+  overflow: visible;
+}
+
+/* The bar element keeps its progressbar role; the drawn road is what shows. */
+.loader__fill {
+  display: none;
+}
+
+.loader__route {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.loader__track,
+.loader__drawn {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.loader__track {
+  stroke: var(--rule);
+  stroke-width: 2.5;
+}
+
+.loader__drawn {
+  stroke: var(--shine);
+  stroke-width: 2.5;
+  stroke-dasharray: 1;
+  stroke-dashoffset: calc(1 - var(--progress, 0));
+  transition: stroke-dashoffset 0.3s ease-out;
+}
+
+.loader__end {
+  fill: var(--ink);
+}
+
+.loader__place {
+  fill: var(--ink-soft);
+  font: 500 7px/1 var(--font-mono);
+  letter-spacing: 0.16em;
+}
+
+.loader__status {
+  min-height: 1.5em;
+  margin: var(--space-4) 0 0;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+  text-wrap: balance;
+}
+
+.loader__nojs {
+  display: none;
+  margin: var(--space-4) 0 0;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+  text-wrap: balance;
+}
+
+.loader__actions {
+  margin: var(--space-6) 0 0;
+}
+
+/* The button keeps its place while hidden, so the panel does not jump when it appears. */
+.loader__enter[hidden] {
+  display: inline-flex !important;
+  visibility: hidden;
+}
+
+.loader__exit {
+  display: none;
+}
+
+.loader__detail {
+  margin: var(--space-6) 0 0;
+  padding-top: var(--space-4);
+  border-top: var(--hairline) solid var(--rule);
+  color: var(--ink-soft);
+  font: 400 0.75rem/1.5 var(--font-mono);
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.loader[data-state="failed"] .loader__bar,
+.loader[data-state="failed"] .loader__enter {
+  display: none !important;
+}
+
+.loader[data-state="failed"] .loader__status {
+  color: var(--ink);
+  font-size: 1rem;
+}
+
+.loader[data-state="failed"] .loader__exit {
+  display: inline-flex;
+}
+
+/* ------------------------------------------------------ the interface layer */
+
+/*
+ * Everything the world's interface draws: the bar and the place name, the
+ * panels and cards, the map, the touch controls. One look: warm paper, ink,
+ * hairlines, serif for names, mono for figures, one gold that is a glint
+ * (rules and marks, never text). Nothing here covers the car: the panel is a
+ * side sheet (a bottom sheet on a narrow window) and the camera moves over.
+ */
+
+.link {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--shine);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
+}
+
+.link:hover {
+  color: var(--brass);
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 3px;
+}
+
+.arr {
+  display: inline-block;
+  font-family: var(--font-sans);
+}
+
+.w-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 2.75rem;
+  padding: 0 var(--space-4);
+  border: var(--hairline) solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--ink);
+  font: 500 0.8125rem/1.2 var(--font-sans);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+
+.w-btn:hover {
+  border-color: var(--brass);
+  color: var(--brass);
+}
+
+.w-btn:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 3px;
+}
+
+.w-btn--solid {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.w-btn--solid:hover {
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.w-btn[aria-pressed="false"] {
+  color: var(--ink-soft);
+}
+
+.w-btn .kbd {
+  min-width: 1.5em;
+  padding: 0 0.35em;
+  font-size: 0.6875rem;
+}
+
+html[data-input="touch"] .w-hud .kbd,
+html[data-input="touch"] .w-card .kbd,
+html[data-input="touch"] .w-map .kbd {
+  display: none;
+}
+
+/* ---- the bar, the place name, the legend */
+
+.w-hud {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.w-hud > * {
+  pointer-events: auto;
+}
+
+.w-hud[hidden] {
+  display: none;
+}
+
+/* Under the start gate the page's own link back is on screen; the HUD waits. */
+.w-hud.is-gated {
+  display: none;
+}
+
+.w-bar {
+  position: absolute;
+  top: max(var(--space-4), env(safe-area-inset-top));
+  left: max(var(--space-4), env(safe-area-inset-left));
+  right: max(var(--space-4), env(safe-area-inset-right));
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  pointer-events: none;
+}
+
+.w-bar > *,
+.w-bar__tools > * {
+  pointer-events: auto;
+}
+
+.w-bar__tools {
+  display: flex;
+  gap: var(--space-2);
+  pointer-events: none;
+}
+
+.w-place {
+  position: absolute;
+  top: max(var(--space-4), env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: calc(100% - 22rem);
+  min-height: 2.75rem;
+  margin: 0;
+  padding: var(--space-2) var(--space-4) calc(var(--space-2) + 2px);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.w-hud > .w-place {
+  pointer-events: none;
+}
+
+.w-place__country {
+  color: var(--ink-soft);
+  font: 500 0.6875rem/1 var(--font-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.w-place__name {
+  font: 600 1.25rem/1.1 var(--font-serif);
+  white-space: nowrap;
+}
+
+.w-place__meter {
+  margin-left: auto;
+  color: var(--ink-soft);
+  font: 400 0.75rem/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.w-place__line {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 2px;
+  background: var(--rule);
+}
+
+.w-place__fill {
+  display: block;
+  height: 100%;
+  background: var(--shine);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  transition: transform 0.4s linear;
+}
+
+.w-place.is-new .w-place__name {
+  animation: w-rise 0.5s ease-out;
+}
+
+@keyframes w-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.w-legend {
+  position: absolute;
+  right: max(var(--space-4), env(safe-area-inset-right));
+  bottom: max(var(--space-4), env(safe-area-inset-bottom));
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  max-width: min(30rem, calc(100% - 2rem));
+  justify-content: flex-end;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  list-style: none;
+  font-size: 0.75rem;
+  line-height: 1.8;
+  opacity: 0;
+  transition: opacity 0.5s ease;
+  pointer-events: none;
+}
+
+.w-legend[data-shown="true"] {
+  opacity: 1;
+}
+
+html[data-input="touch"] .w-legend {
+  display: none;
+}
+
+/* ---- the coin count: a glyph and a number */
+
+.w-coins {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  align-self: center;
+  min-height: 2rem;
+  padding: 0 var(--space-3);
+  border: var(--hairline) solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--ink);
+  font: 400 0.75rem/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.w-coins__glyph {
+  width: 0.9rem;
+  height: 0.9rem;
+  fill: var(--shine);
+  stroke: var(--brass);
+  stroke-width: 1;
+}
+
+.w-coins__face {
+  fill: none;
+  stroke: var(--brass);
+  stroke-width: 0.8;
+}
+
+.wm-coin {
+  fill: var(--shine);
+  stroke: var(--ink);
+  stroke-width: 0.6;
+}
+
+/* ---- the pause sheet */
+
+.w-sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  padding: var(--space-4);
+  background: color-mix(in srgb, var(--paper) 72%, transparent);
+}
+
+.w-sheet__card {
+  width: min(34rem, 100%);
+  padding: var(--space-6);
+  border-top: 2px solid var(--shine);
+}
+
+.ws-title {
+  margin: 0;
+  font: 600 2rem/1.1 var(--font-serif);
+}
+
+.ws-lede {
+  margin: var(--space-2) 0 var(--space-4);
+  color: var(--ink-soft);
+}
+
+.ws-controls {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--space-2) var(--space-4);
+  margin: 0 0 var(--space-4);
+  font-size: 0.875rem;
+}
+
+.ws-controls dt,
+.ws-controls dd {
+  margin: 0;
+}
+
+.ws-note {
+  margin: 0 0 var(--space-4);
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+.ws-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+/* ---- cards and plaques (a stop you drove into) */
+
+.w-card,
+.w-plaque {
+  position: absolute;
+  margin: 0;
+  transition: opacity 0.26s ease, transform 0.26s ease;
+}
+
+.w-card[data-shown="true"],
+.w-plaque[data-shown="true"] {
+  animation: w-in 0.32s ease-out;
+}
+
+.w-card[data-shown="false"],
+.w-plaque[data-shown="false"] {
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+}
+
+@keyframes w-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+.w-card {
+  left: max(var(--space-4), env(safe-area-inset-left));
+  bottom: max(var(--space-4), env(safe-area-inset-bottom));
+  width: min(25rem, calc(100% - 2rem));
+  padding: var(--space-4) var(--space-4) var(--space-4);
+  border-top: 2px solid var(--shine);
+}
+
+.w-card__eyebrow,
+.wp-eyebrow {
+  margin: 0 0 var(--space-1);
+  color: var(--ink-soft);
+  font: 500 0.6875rem/1.4 var(--font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.w-card__title {
+  margin: 0;
+  font: 600 1.625rem/1.1 var(--font-serif);
+  text-wrap: balance;
+}
+
+.w-card__line {
+  margin: var(--space-2) 0 0;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.w-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+}
+
+.w-plaque {
+  left: 50%;
+  bottom: max(var(--space-6), env(safe-area-inset-bottom));
+  width: max-content;
+  max-width: min(26rem, calc(100% - 2rem));
+  padding: var(--space-3) var(--space-8);
+  border-top: 2px solid var(--shine);
+  text-align: center;
+  translate: -50% 0;
+}
+
+.w-plaque__name {
+  margin: 0;
+  font: 600 1.375rem/1.2 var(--font-serif);
+  letter-spacing: 0.14em;
+  text-indent: 0.14em;
+}
+
+.w-plaque__place {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-soft);
+  font: 500 0.6875rem/1.4 var(--font-mono);
+  letter-spacing: 0.2em;
+  text-indent: 0.2em;
+}
+
+.w-plaque__note {
+  margin: var(--space-2) 0 0;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+/* ---- the panel */
+
+.w-panel {
+  position: absolute;
+  top: calc(max(var(--space-4), env(safe-area-inset-top)) + 3.5rem);
+  right: max(var(--space-4), env(safe-area-inset-right));
+  bottom: max(var(--space-4), env(safe-area-inset-bottom));
+  width: clamp(22rem, 36vw, 31rem);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-top: 2px solid var(--shine);
+  outline: none;
+  transition: opacity 0.26s ease, transform 0.26s ease;
+}
+
+.w-panel[data-shown="true"] {
+  animation: w-slide 0.34s ease-out;
+}
+
+.w-panel[data-shown="false"] {
+  opacity: 0;
+  transform: translateX(1.5rem);
+  pointer-events: none;
+}
+
+@keyframes w-slide {
+  from {
+    opacity: 0;
+    transform: translateX(1.5rem);
+  }
+}
+
+.wp-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-4) var(--space-3);
+  border-bottom: var(--hairline) solid var(--rule);
+}
+
+.wp-title {
+  margin: 0;
+  font: 600 1.875rem/1.05 var(--font-serif);
+  text-wrap: balance;
+}
+
+.wp-body {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-4) var(--space-4) var(--space-6);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  outline: none;
+}
+
+.wp-body:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--brass);
+}
+
+.wp-foot {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-top: var(--hairline) solid var(--rule);
+  font-size: 0.8125rem;
+}
+
+.wp-text {
+  margin: 0 0 var(--space-3);
+  font-size: 0.9375rem;
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+.wp-lead {
+  color: var(--ink-soft);
+  font: 400 1.125rem/1.45 var(--font-serif);
+}
+
+.wp-status {
+  margin: 0 0 var(--space-3);
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+.wp-section {
+  margin: 0 0 var(--space-6);
+}
+
+.wp-section__title {
+  margin: var(--space-6) 0 var(--space-3);
+  font: 600 1.375rem/1.2 var(--font-serif);
+}
+
+.wp-label {
+  color: var(--ink-soft);
+  font: 500 0.6875rem/1.5 var(--font-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.wp-subhead {
+  margin: var(--space-6) 0 var(--space-2);
+}
+
+.wp-item {
+  padding: var(--space-3) 0 var(--space-3);
+  border-top: var(--hairline) solid var(--rule);
+}
+
+.wp-item.is-here {
+  margin-left: calc(var(--space-3) * -1);
+  padding-left: calc(var(--space-3) - 2px);
+  border-left: 2px solid var(--shine);
+}
+
+.wp-item__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.wp-item__no {
+  color: var(--brass);
+  font: 500 0.75rem/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.wp-item__title {
+  margin: 0;
+  font: 600 1.25rem/1.2 var(--font-serif);
+  text-wrap: balance;
+}
+
+.wp-item__meta {
+  margin: var(--space-1) 0 0;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+.wp-item__text {
+  margin: var(--space-2) 0 0;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.wp-item__fact,
+.wp-item__go {
+  margin: var(--space-2) 0 0;
+  font-size: 0.8125rem;
+}
+
+.wp-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wp-tags li {
+  padding: 0.1rem 0.45rem;
+  border: var(--hairline) solid var(--rule);
+  border-radius: var(--radius);
+  color: var(--ink-soft);
+  font: 400 0.6875rem/1.6 var(--font-mono);
+}
+
+.wp-groups {
+  margin: var(--space-4) 0 0;
+}
+
+.wp-groups dt {
+  margin-top: var(--space-3);
+}
+
+.wp-groups dd {
+  margin: 0;
+}
+
+.wp-facts {
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  list-style: none;
+}
+
+.wp-facts li {
+  display: grid;
+  grid-template-columns: 6.5rem 1fr;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+  padding: var(--space-2) 0;
+  border-top: var(--hairline) solid var(--rule);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.wp-facts__note {
+  grid-column: 2;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+.wp-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+}
+
+.wp-chip {
+  min-height: 2.25rem;
+  padding: 0 var(--space-3);
+  border: var(--hairline) solid var(--rule);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink-soft);
+  font: 500 0.75rem/1 var(--font-sans);
+  cursor: pointer;
+}
+
+.wp-chip[aria-pressed="true"] {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.wp-chip:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 2px;
+}
+
+.wp-repos {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wp-repo {
+  padding: var(--space-3) 0;
+  border-top: var(--hairline) solid var(--rule);
+}
+
+.wp-repo__name {
+  margin: 0;
+  font: 600 1rem/1.3 var(--font-sans);
+  overflow-wrap: anywhere;
+}
+
+.wp-term__log {
+  min-height: 12rem;
+  max-height: 22rem;
+  margin: 0 0 var(--space-2);
+  padding: var(--space-3);
+  overflow-y: auto;
+  border: var(--hairline) solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--paper);
+  font: 400 0.8125rem/1.55 var(--font-mono);
+}
+
+.wp-term__line {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wp-term__dim {
+  color: var(--ink-soft);
+}
+
+.wp-term__echo {
+  color: var(--brass);
+}
+
+.wp-term__form {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font: 400 0.8125rem/1.5 var(--font-mono);
+}
+
+.wp-term__prompt {
+  color: var(--brass);
+  white-space: nowrap;
+}
+
+.wp-term__input {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-bottom: var(--hairline) solid var(--ink-soft);
+  background: transparent;
+  color: var(--ink);
+  font: 400 1rem/1.5 var(--font-mono);
+}
+
+.wp-term__input:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 2px;
+}
+
+/* ---- the map */
+
+.w-map {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  align-content: start;
+  overflow: auto;
+  padding: max(var(--space-4), env(safe-area-inset-top)) var(--space-4) max(var(--space-4), env(safe-area-inset-bottom));
+  background: color-mix(in srgb, var(--paper) 86%, transparent);
+  outline: none;
+}
+
+.w-map[hidden] {
+  display: none;
+}
+
+.wm-card {
+  min-width: 0;
+  width: min(88rem, 100%);
+  padding: var(--space-4) var(--space-6) var(--space-6);
+  border-top: 2px solid var(--shine);
+}
+
+.wm-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.wm-eyebrow {
+  margin: 0;
+  color: var(--ink-soft);
+  font: 500 0.6875rem/1.4 var(--font-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.wm-title {
+  margin: 0;
+  font: 600 2.25rem/1.05 var(--font-serif);
+}
+
+.wm-here {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--ink-soft);
+  font: 400 0.75rem/1.4 var(--font-mono);
+}
+
+.wm-figure {
+  margin: var(--space-4) 0 0;
+}
+
+.wm-scroll {
+  overflow-x: auto;
+  border-top: var(--hairline) solid var(--rule);
+  border-bottom: var(--hairline) solid var(--rule);
+  background: var(--card);
+}
+
+.wm-scroll:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: -2px;
+}
+
+.wm-svg {
+  display: block;
+  width: 100%;
+  min-width: 68rem;
+  height: auto;
+}
+
+.wm-wash-in {
+  stop-color: color-mix(in srgb, var(--shine) 9%, var(--card));
+}
+
+.wm-wash-us {
+  stop-color: var(--card);
+}
+
+.wm-water {
+  fill: color-mix(in srgb, var(--ink) 6%, transparent);
+  stroke: none;
+}
+
+.wm-wave {
+  fill: none;
+  stroke: color-mix(in srgb, var(--ink) 24%, transparent);
+  stroke-width: 1;
+  stroke-linecap: round;
+}
+
+.wm-road-edge,
+.wm-road,
+.wm-road-line {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.wm-road-edge {
+  stroke: var(--ink);
+  stroke-width: 11;
+}
+
+.wm-road {
+  stroke: var(--card);
+  stroke-width: 8;
+}
+
+.wm-road-line {
+  stroke: var(--shine);
+  stroke-width: 1.5;
+  stroke-dasharray: 7 6;
+}
+
+.wm-stone {
+  fill: var(--shine);
+  stroke: var(--ink);
+  stroke-width: 1;
+}
+
+.wm-end {
+  fill: var(--card);
+  stroke: var(--ink);
+  stroke-width: 2.5;
+}
+
+.wm-region,
+.wm-km {
+  fill: var(--ink-soft);
+  font: 500 11px var(--font-mono);
+  letter-spacing: 0.18em;
+}
+
+.wm-km {
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.wm-ruler,
+.wm-tick {
+  stroke: var(--ink-soft);
+  stroke-width: 1;
+}
+
+.wm-leader {
+  stroke: var(--ink-soft);
+  stroke-width: 1;
+  opacity: 0.55;
+}
+
+.wm-dot {
+  fill: var(--ink);
+  stroke: var(--card);
+  stroke-width: 2;
+}
+
+.wm-num {
+  fill: var(--paper);
+  font: 600 10px var(--font-mono);
+}
+
+.wm-name {
+  fill: var(--ink);
+  font: 600 14.5px var(--font-sans);
+}
+
+.wm-pin {
+  fill: var(--card);
+  stroke: var(--ink);
+  stroke-width: 1.8;
+}
+
+.wm-pin-core {
+  fill: var(--shine);
+}
+
+.wm-sight {
+  fill: var(--ink-soft);
+  font: 500 12px var(--font-mono);
+  letter-spacing: 0.03em;
+}
+
+.wm-hit {
+  fill: transparent;
+}
+
+.wm-stop {
+  cursor: pointer;
+  outline: none;
+}
+
+.wm-stop:hover .wm-dot,
+.wm-stop:hover .wm-pin {
+  stroke: var(--brass);
+  stroke-width: 3;
+}
+
+.wm-stop:hover .wm-name,
+.wm-stop:hover .wm-sight {
+  fill: var(--brass);
+  text-decoration: underline;
+}
+
+.wm-car path {
+  fill: var(--shine);
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.wm-car text {
+  fill: var(--ink);
+  font: 600 10px var(--font-mono);
+  letter-spacing: 0.12em;
+  paint-order: stroke;
+  stroke: var(--card);
+  stroke-width: 3px;
+}
+
+.wm-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-6);
+  margin-top: var(--space-3);
+}
+
+.wm-key,
+.wm-note {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.wm-note {
+  max-width: 30rem;
+  text-align: right;
+}
+
+.wm-note strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.wm-key span {
+  display: inline-block;
+  vertical-align: -0.1em;
+  margin-left: var(--space-3);
+}
+
+.wm-key span:first-child {
+  margin-left: 0;
+}
+
+.wm-key__dot,
+.wm-key__pin {
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 50%;
+}
+
+.wm-key__dot {
+  background: var(--ink);
+}
+
+.wm-key__pin {
+  border: 2px solid var(--ink);
+  background: radial-gradient(circle, var(--shine) 30%, transparent 32%);
+}
+
+.wm-key__stone {
+  width: 0.5rem;
+  height: 0.5rem;
+  border: 1px solid var(--ink);
+  border-radius: 50%;
+  background: var(--shine);
+}
+
+.wm-key__car {
+  width: 0.65rem;
+  height: 0.65rem;
+  border: 1.5px solid var(--ink);
+  background: var(--shine);
+  transform: rotate(45deg);
+}
+
+.wm-lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--space-2) var(--space-8);
+  margin-top: var(--space-6);
+}
+
+.wm-sub {
+  margin: 0 0 var(--space-2);
+  color: var(--ink-soft);
+  font: 500 0.6875rem/1.4 var(--font-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.wm-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wm-row {
+  display: grid;
+  grid-template-columns: 1.75rem 1fr auto;
+  align-items: baseline;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 2.75rem;
+  padding: var(--space-2) var(--space-1);
+  border: 0;
+  border-top: var(--hairline) solid var(--rule);
+  background: transparent;
+  color: var(--ink);
+  font: 500 0.9375rem/1.3 var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.wm-row:hover {
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.wm-row:focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: -2px;
+}
+
+.wm-row__no {
+  color: var(--brass);
+  font: 500 0.75rem/1 var(--font-mono);
+}
+
+.wm-row__note {
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  text-align: right;
+}
+
+/* ---- touch controls */
+
+.wt {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.wt[hidden] {
+  display: none;
+}
+
+.wt > * {
+  pointer-events: none;
+}
+
+.wt-stick,
+.wt-btn {
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.wt-stick {
+  position: absolute;
+  left: max(var(--space-6), env(safe-area-inset-left));
+  bottom: max(var(--space-6), env(safe-area-inset-bottom));
+  width: 8rem;
+  height: 8rem;
+}
+
+.wt-stick__ring {
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--ink-soft);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--card) 62%, transparent);
+}
+
+.wt-knob {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: 3.5rem;
+  height: 3.5rem;
+  margin: -1.75rem 0 0 -1.75rem;
+  border: 2px solid var(--card);
+  border-radius: 50%;
+  background: var(--ink);
+}
+
+.wt-side {
+  position: absolute;
+  right: max(var(--space-6), env(safe-area-inset-right));
+  bottom: max(var(--space-6), env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.wt-btn {
+  width: 4.25rem;
+  height: 4.25rem;
+  padding: 0;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--ink);
+  font: 500 0.6875rem/1 var(--font-sans);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.wt-btn.is-held {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.wt-btn--read {
+  width: auto;
+  min-width: 4.25rem;
+  padding: 0 var(--space-4);
+  border-color: var(--shine);
+  border-radius: var(--radius);
+  height: 3rem;
+}
+
+/* ---- narrow or upright windows: sheets from the bottom, the card and plaque at the top */
+
+@media (max-width: 40rem), (max-aspect-ratio: 1/1) {
+  .w-place {
+    top: calc(max(var(--space-4), env(safe-area-inset-top)) + 3.25rem);
+    left: max(var(--space-4), env(safe-area-inset-left));
+    max-width: calc(100% - 2rem);
+    transform: none;
+  }
+
+  .w-place__name {
+    font-size: 1.125rem;
+  }
+
+  .w-card__title {
+    font-size: 1.375rem;
+  }
+
+  /* While a sheet is open the car moves up into the strip of picture above it: the place chip gives way. */
+  .w-hud.is-reading .w-place,
+  .w-hud.is-reading .w-legend {
+    display: none;
+  }
+
+  .w-card,
+  .w-plaque {
+    top: calc(max(var(--space-4), env(safe-area-inset-top)) + 6.75rem);
+    bottom: auto;
+    left: max(var(--space-4), env(safe-area-inset-left));
+    width: calc(100% - 2rem);
+    max-width: none;
+  }
+
+  .w-plaque {
+    left: 50%;
+    width: max-content;
+    max-width: calc(100% - 2rem);
+    padding-inline: var(--space-6);
+  }
+
+  .w-panel {
+    inset: auto 0 0 0;
+    width: auto;
+    height: 50dvh;
+    max-height: 50%;
+    border-radius: var(--radius) var(--radius) 0 0;
+  }
+
+  .w-panel[data-shown="false"] {
+    transform: translateY(1.5rem);
+  }
+
+  @keyframes w-slide {
+    from {
+      opacity: 0;
+      transform: translateY(1.5rem);
+    }
+  }
+
+  .wp-title {
+    font-size: 1.5rem;
+  }
+
+  .wm-card {
+    padding-inline: var(--space-4);
+  }
+
+  .wm-title {
+    font-size: 1.75rem;
+  }
+
+  .wm-note {
+    text-align: left;
+  }
+
+  .ws-controls {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+
+  .ws-controls dd {
+    margin-bottom: var(--space-2);
+  }
+}
+
+@media (max-height: 30rem) {
+  .w-panel {
+    top: calc(max(var(--space-2), env(safe-area-inset-top)) + 3rem);
+    bottom: var(--space-2);
+  }
+
+  .wt-stick {
+    width: 6.5rem;
+    height: 6.5rem;
+  }
+
+  .wt-btn {
+    width: 3.5rem;
+    height: 3.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .w-card,
+  .w-plaque,
+  .w-panel,
+  .w-legend,
+  .w-place__fill {
+    animation: none !important;
+    transition: none;
+  }
+
+  .w-place.is-new .w-place__name {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .w-place__fill {
+    background: Highlight;
+  }
+
+  .wm-road-line {
+    stroke: Highlight;
+  }
+}
+
+/* ------------------------------------------------- development tools (?debug) */
+
+.budget {
+  position: absolute;
+  left: max(var(--space-4), env(safe-area-inset-left));
+  bottom: max(var(--space-4), env(safe-area-inset-bottom));
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  font: 400 0.75rem/1.5 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+
+#ui > .budget {
+  pointer-events: none;
+}
+
+.debug-panel {
+  position: absolute;
+  top: max(var(--space-4), env(safe-area-inset-top));
+  right: max(var(--space-4), env(safe-area-inset-right));
+  max-height: calc(100% - var(--space-8));
+  overflow: auto;
+  border: var(--hairline) solid var(--rule);
+  border-radius: var(--radius);
+}
+
+/* The panel library brings its own dark theme: give it the page's black, ink and gold. */
+.debug-panel .lil-gui {
+  --background-color: #000000;
+  --text-color: #F2EEE6;
+  --title-background-color: #121110;
+  --title-text-color: #F2EEE6;
+  --widget-color: #26231E;
+  --hover-color: #33302A;
+  --focus-color: #4A453B;
+  --number-color: #D9B44A;
+  --string-color: #D9B44A;
+  --font-family: var(--font-sans);
+  --font-family-mono: var(--font-mono);
+}
+
+/* ------------------------------------------------------------ preferences */
+
+/* A short window (a phone on its side, a desktop at 200 percent zoom) gets a smaller mark, so Enter stays in view. */
+@media (max-height: 30rem) {
+  .loader {
+    padding-top: 3.75rem;
+    padding-bottom: var(--space-4);
+  }
+
+  .loader__panel {
+    padding: var(--space-4) var(--space-6);
+  }
+
+  .loader__mark {
+    margin-bottom: var(--space-4);
+    font-size: 3rem;
+  }
+
+  .loader__actions {
+    margin-top: var(--space-4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loader,
+  .loader__panel,
+  .loader__drawn,
+  .button,
+  .skip {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .loader__drawn {
+    stroke: Highlight;
+  }
+}
+
+/* The bar holds six controls (Walk and Cars joined it): the place chip steps under it before they meet,
+   and a phone drops the key hints and lets the controls wrap. */
+@media (max-width: 82rem) {
+  .w-place {
+    top: calc(max(var(--space-4), env(safe-area-inset-top)) + 3.25rem);
+  }
+}
+
+@media (max-width: 40rem) {
+  .w-bar__tools {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .w-bar .kbd {
+    display: none;
+  }
+
+  .w-place {
+    top: calc(max(var(--space-4), env(safe-area-inset-top)) + 6.5rem);
+  }
+
+  .w-card,
+  .w-plaque {
+    top: calc(max(var(--space-4), env(safe-area-inset-top)) + 10rem);
+  }
+}
+
+.w-bar {
+  align-items: flex-start; /* the way back keeps its height when the tools wrap to two rows */
+}
+
+/* A wide touch screen: the stop card must not sit under the driving stick. */
+@media (pointer: coarse) and (min-aspect-ratio: 1/1) and (min-width: 40.01rem) {
+  .w-card {
+    bottom: calc(max(var(--space-6), env(safe-area-inset-bottom)) + 9rem);
+  }
+}
+
+/* A phone on its side has no room above the stick: the card goes beside the buttons, smaller. */
+@media (pointer: coarse) and (min-aspect-ratio: 1/1) and (max-height: 30rem) {
+  .w-card {
+    left: auto;
+    right: calc(max(var(--space-6), env(safe-area-inset-right)) + 5.5rem);
+    bottom: max(var(--space-4), env(safe-area-inset-bottom));
+    width: 17rem;
+    padding: var(--space-3);
+  }
+
+  .w-card__line {
+    display: none;
+  }
+
+  .w-card__title {
+    font-size: 1.25rem;
+  }
+}
+
+/* Full screen: a gold edge, pulsing on a touch screen until it has been pressed. */
+.w-full {
+  border-color: var(--shine);
+}
+
+@media (pointer: coarse) {
+  .w-full:not(.is-used) {
+    animation: w-pulse 1.5s ease-in-out infinite;
+  }
+}
+
+@keyframes w-pulse {
+  50% {
+    background: var(--shine);
+    color: #1a1814;
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--shine) 35%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .w-full:not(.is-used) {
+    animation: none;
+  }
+}
+
+.ws-steps {
+  margin: var(--space-3) 0 var(--space-4);
+  padding-left: 1.25rem;
+}
+
+.ws-steps li {
+  margin-bottom: var(--space-2);
+}
+
+/* The graphics setting in the menu, and a tighter bar on a phone now it has one more button. */
+.ws-graphics {
+  margin-bottom: var(--space-4);
+}
+
+.ws-graphics__title {
+  margin: 0 0 var(--space-2);
+  font-weight: 600;
+}
+
+.ws-graphics__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.ws-graphics [aria-pressed="true"] {
+  border-color: var(--shine);
+  box-shadow: inset 0 0 0 1px var(--shine);
+}
+
+@media (max-width: 40rem) {
+  .w-bar__tools {
+    gap: 0.375rem;
+  }
+
+  .w-bar__tools .w-btn {
+    padding-inline: 0.6rem;
+    font-size: 0.875rem;
+  }
+}
+
+/* No keyboard on a touch screen: the menu drops the list of keys and keeps its buttons in reach. */
+@media (pointer: coarse) {
+  .w-sheet .ws-controls {
+    display: none;
+  }
+}
+
+/* A way out at the top of the menu: on a phone held sideways the buttons at its foot are below the screen. */
+.w-sheet__card {
+  position: relative;
+}
+
+.ws-close {
+  position: absolute;
+  top: var(--space-4);
+  right: var(--space-4);
+}
