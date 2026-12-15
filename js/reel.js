@@ -90,7 +90,7 @@ function strokePoints(count) {
   return pts
 }
 
-export function createReel({ width = 2048 } = {}) {
+export function createReel({ width = 2048, textScale = 1 } = {}) {
   const W = Math.round(width)
   const H = Math.round((W * 1964) / 3024)
   const canvas = document.createElement('canvas')
@@ -99,7 +99,7 @@ export function createReel({ width = 2048 } = {}) {
   const ctx = canvas.getContext('2d', { alpha: false })
 
   const px = W / 2048 // everything is laid out for 2048 and scaled
-  const fontSize = Math.round(37 * px)
+  const fontSize = Math.round(37 * px * textScale) // a phone shows the screen small: larger type, fewer columns
   const lineH = Math.round(fontSize * 1.52)
   const win = { x: Math.round(46 * px), y: Math.round(86 * px), w: W - Math.round(92 * px), h: H - Math.round(132 * px) }
   const titleH = Math.round(58 * px)

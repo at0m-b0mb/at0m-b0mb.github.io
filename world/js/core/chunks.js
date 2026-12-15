@@ -26,8 +26,10 @@
  */
 
 const SIZE = 128
-const LOAD = 256
-const UNLOAD = 320
+/** How far ahead chunks are built, by tier: the haze hides the edge, but a short reach shows trees and houses arriving. */
+const LOAD_BY_DRAW = [[500, 380], [350, 320], [0, 288]]
+const LOAD = 288
+const UNLOAD = 352
 const CORRIDOR = 200
 /** Re-check the sets when the focus has moved this far. */
 const MOVE = 8
@@ -104,17 +106,27 @@ export async function create(ctx) {
     return Math.hypot(dx, dz)
   }
 
+  let load = LOAD
+  let unload = UNLOAD
+  /** The reach of this tier; read each time the sets are checked, so a change of tier takes effect at once. */
+  function setReach() {
+    const draw = (ctx.quality && ctx.quality.settings && ctx.quality.settings.drawDistance) || 420
+    load = (LOAD_BY_DRAW.find(([from]) => draw >= from) || [0, LOAD])[1]
+    unload = load + 64
+  }
+
   function refresh() {
+    setReach()
     checked.x = focus.x
     checked.z = focus.z
     for (const [key, chunk] of loadedSet) {
-      if (gap(chunk) > UNLOAD) {
+      if (gap(chunk) > unload) {
         loadedSet.delete(key)
         events.emit('chunk:unload', chunk)
       }
     }
     for (const [key, chunk] of corridor) {
-      if (!loadedSet.has(key) && gap(chunk) <= LOAD) {
+      if (!loadedSet.has(key) && gap(chunk) <= load) {
         loadedSet.set(key, chunk)
         events.emit('chunk:load', chunk)
       }
@@ -162,8 +174,12 @@ export async function create(ctx) {
 
   return {
     size: SIZE,
-    loadRadius: LOAD,
-    unloadRadius: UNLOAD,
+    get loadRadius() {
+      return load
+    },
+    get unloadRadius() {
+      return unload
+    },
     corridor: CORRIDOR,
     focus,
     region,

@@ -30,7 +30,8 @@ html.kp-spot-on .kp-spot { opacity: 1; }
 
 /* ---------- the band: the three roles in large type, moved by the scroll (not looped) ---------- */
 .kp-band { position: relative; padding-block: clamp(2rem, 1rem + 4vw, 4.5rem); border-block: 1px solid var(--rule); overflow: clip; user-select: none; -webkit-user-select: none; }
-.kp-band .row { display: flex; width: max-content; align-items: center; gap: clamp(1.2rem, 3vw, 3rem); white-space: nowrap; will-change: transform; }
+.kp-band .row { display: flex; width: max-content; align-items: center; gap: clamp(1.2rem, 3vw, 3rem); white-space: nowrap; }
+.kp-band .row.is-live { will-change: transform; }
 .kp-band .row + .row { margin-top: clamp(.2rem, .6vw, .6rem); }
 .kp-band .word { font-family: var(--serif); font-weight: 500; font-size: clamp(2.6rem, 1.2rem + 7vw, 7.5rem); line-height: 1.02; letter-spacing: -.012em; color: var(--ink); }
 .kp-band .row-b .word { color: var(--ink-3); opacity: .6; font-style: italic; }

@@ -265,6 +265,7 @@ const ATTRACTIONS = [
     camera: { azimuth: 0, elevation: 12, distance: 175, lift: 14 },
     pieces: [
       { id: 'taj-tomb', name: 'Taj Mahal', asset: asset('TajMahal', 'landmarks-india'), x: -5, z: -25, facingDeg: 180, size: [52, 56, 37.1], collide: true },
+      { id: 'taj-mosques', name: null, asset: asset('TajMosques', 'landmarks-india'), x: -5, z: -25, facingDeg: 180, size: [106, 30, 20], label: false, collide: true },
       { id: 'taj-garden', name: null, asset: asset('TajGarden', 'landmarks-india'), shape: 'lawn', x: -5, z: 42, facingDeg: 0, size: [26, 80, 1], label: false, collide: false },
     ],
   },

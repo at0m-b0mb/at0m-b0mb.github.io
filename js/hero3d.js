@@ -49,7 +49,7 @@ const SPRING_C = 4.3 // damping: about critical, so it settles without wobble
 const YAW_SPAN = 1.0
 const BASE_FOV = 27
 /** Picture sharpness: capped (the canvas is larger than the box now) and lower under a finger. */
-const pixelRatio = () => Math.min(window.devicePixelRatio || 1, matchMedia('(pointer: coarse)').matches ? 1.5 : 1.75)
+const pixelRatio = () => Math.min(window.devicePixelRatio || 1, matchMedia('(pointer: coarse)').matches ? 2.5 : 2)
 const PITCH_MIN = -0.14
 const PITCH_MAX = 0.2
 const rad = d => (d * Math.PI) / 180
@@ -193,7 +193,9 @@ async function build(box) {
   })
 
   // the screen: the reel's canvas as the emissive map
-  const reel = createReel({ width: 2048 })
+  // on a phone the whole laptop is about 330 px wide: the screen type is drawn larger there, so it can be read
+  const small = matchMedia('(max-width: 40rem), (pointer: coarse)').matches
+  const reel = createReel({ width: 2048, textScale: small ? 1.38 : 1 })
   const reelTex = new THREE.CanvasTexture(reel.canvas)
   reelTex.flipY = false
   reelTex.colorSpace = THREE.SRGBColorSpace

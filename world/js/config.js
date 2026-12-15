@@ -35,9 +35,9 @@ export const WORLD = Object.freeze({
  */
 export const QUALITY_SETTINGS = Object.freeze({
   high: Object.freeze({ drawDistance: 600, lodScale: 1, scatterDensity: 1.7 }),
-  medium: Object.freeze({ drawDistance: 420, lodScale: 0.75, scatterDensity: 0.7 }),
+  medium: Object.freeze({ drawDistance: 420, lodScale: 0.9, scatterDensity: 0.7 }),
   // low is the phone tier: measured 2026-12-13 at 310-345k triangles in the market and the Baltimore blocks at 300 / 0.6 / 0.45
-  low: Object.freeze({ drawDistance: 260, lodScale: 0.5, scatterDensity: 0.4 }),
+  low: Object.freeze({ drawDistance: 260, lodScale: 0.65, scatterDensity: 0.4 }),
 })
 
 export const PHYSICS = Object.freeze({

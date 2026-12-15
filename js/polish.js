@@ -142,7 +142,7 @@ function band() {
   const make = cls => {
     const row = document.createElement('div')
     row.className = 'row ' + cls
-    for (let k = 0; k < 4; k++) {
+    for (let k = 0; k < 2; k++) {
       for (const w of words) {
         const s = document.createElement('span')
         s.className = 'word'
@@ -162,23 +162,56 @@ function band() {
   el.append(a, b)
   hero.after(el)
   if (calm.matches) return
+  // No layout is read while scrolling: the band's place on the page and its travel are measured when the
+  // size changes, and each frame only does arithmetic on scrollY. The motion eases toward the scroll
+  // position (a wheel moves in steps; the band glides over them), and the loop sleeps once it has arrived
+  // or the band is far off screen.
+  let top = 0
+  let height = 1
+  let span = 0
+  let cur = -1
   let raf = 0
-  const place = () => {
+  let near = true
+  const measure = () => {
+    top = el.getBoundingClientRect().top + scrollY
+    height = el.offsetHeight || 1
+    span = Math.max(0, a.scrollWidth - el.clientWidth)
+    const first = cur < 0
+    cur = first ? target() : cur
+    paint()
+  }
+  const target = () => clamp((scrollY + innerHeight - top) / (innerHeight + height), 0, 1) // 0 entering at the bottom, 1 leaving at the top
+  const paint = () => {
+    a.style.transform = `translate3d(${(-cur * span * 0.5).toFixed(1)}px, 0, 0)`
+    b.style.transform = `translate3d(${(-span * 0.5 + cur * span * 0.5).toFixed(1)}px, 0, 0)`
+  }
+  const step = () => {
     raf = 0
-    const r = el.getBoundingClientRect()
-    const vh = innerHeight
-    const p = clamp((vh - r.top) / (vh + r.height), 0, 1) // 0 as it enters at the bottom, 1 as it leaves at the top
-    const span = Math.max(0, a.scrollWidth - el.clientWidth)
-    a.style.transform = `translate3d(${(-p * span * 0.55).toFixed(1)}px, 0, 0)`
-    b.style.transform = `translate3d(${(-span * 0.55 + p * span * 0.55).toFixed(1)}px, 0, 0)`
+    const goal = target()
+    cur += (goal - cur) * 0.14
+    if (Math.abs(goal - cur) < 0.0005) cur = goal
+    paint()
+    if (cur !== goal && near) raf = requestAnimationFrame(step)
+    else a.classList.remove('is-live'), b.classList.remove('is-live')
   }
   const ask = () => {
-    if (!raf) raf = requestAnimationFrame(place)
+    if (raf || !near) return
+    a.classList.add('is-live')
+    b.classList.add('is-live')
+    raf = requestAnimationFrame(step)
   }
   addEventListener('scroll', ask, { passive: true })
-  addEventListener('resize', ask)
-  place()
-  document.fonts && document.fonts.ready.then(place)
+  addEventListener('resize', measure)
+  new IntersectionObserver(entries => {
+    near = entries[entries.length - 1].isIntersecting
+    if (near) {
+      cur = target()
+      paint()
+    }
+  }, { rootMargin: '25% 0px' }).observe(el)
+  measure()
+  document.fonts && document.fonts.ready.then(measure)
+  addEventListener('load', measure)
 }
 
 // ---------------------------------------------------------------- the way into the world
