@@ -14,10 +14,14 @@ import { createStride } from './stride.js'
 const PACKS = ['people', 'people-2', 'people-3']
 /** Models that sit on something or are posed as a scene keep their instance. */
 const WHOLE = /CricketKids|Seller|Rider|QuadStudents/
-/** Arms that must not swing: the lead hand, and the two hands SchoolKids03 join. One entry per person. */
-const HOLD = { DogWalker01: ['R'], DogWalker02: ['R'], DogWalker03: ['R'], SchoolKids03: ['R', 'L'] }
+/** Arms that must not swing: the lead hand, and the two hands SchoolKids03 and SchoolRun01-03 join. One entry per person. */
+const HOLD = {
+  DogWalker01: ['R'], DogWalker02: ['R'], DogWalker03: ['R'], SchoolKids03: ['R', 'L'],
+  // the grown-up (k0) holds the child (k1) by the right hand, the child holds on with the left
+  SchoolRun01: ['R', 'L'], SchoolRun02: ['R', 'L'], SchoolRun03: ['R', 'L'],
+}
 /** Authored walking: one of these standing still looks frozen mid-step, so it gets a standing pose too. */
-const STRIDING = /^(WomanSalwar|WomanSari|OfficeGoer|Student|Jogger|Professor|SchoolKids)\d/
+const STRIDING = /^(WomanSalwar|WomanSari|OfficeGoer|Student|Jogger|Professor|SchoolKids|SchoolRun)\d/
 const NEAR = 40 // metres from the camera
 const KEEP = 44 // a figure already jointed keeps it a little further, so nobody flickers at the edge
 
@@ -50,7 +54,7 @@ export function createPuppets(ctx) {
         node.receiveShadow = true
         node.frustumCulled = false
       })
-      const rig = createStride(figure, { swing: /Sari|Salwar/.test(model) ? 0.5 : /SchoolKids/.test(model) ? 0.7 : 1, hold: HOLD[model] })
+      const rig = createStride(figure, { swing: /Sari|Salwar/.test(model) ? 0.5 : /SchoolKids|SchoolRun/.test(model) ? 0.7 : 1, hold: HOLD[model] })
       if (!rig) break
       figure.visible = false
       scene.add(figure)

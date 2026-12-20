@@ -38,7 +38,7 @@ const wrap = a => ((((a + Math.PI) % TAU) + TAU) % TAU) - Math.PI
 const easeYaw = (cur, target, rate, dt) => cur + wrap(target - cur) * Math.min(1, rate * dt)
 
 /** People that may walk (everyone else keeps their post: stalls, benches, stoops, rods). */
-const WALKER_MODELS = /^(WomanSalwar|WomanSari|SchoolKids|OfficeGoer|Student|Jogger|DogWalker|Professor)/
+const WALKER_MODELS = /^(WomanSalwar|WomanSari|SchoolKids|SchoolRun|OfficeGoer|Student|Jogger|DogWalker|Professor)/
 /** People who never turn: seated or behind a counter. */
 const STILL_MODELS = /^(StoopSitters|BenchElder|ElderReader|ChaiSeller|PierFisher)/
 const WALK_SHARE = 0.85
@@ -249,7 +249,9 @@ export async function create(ctx) {
         if ((rec.sink || 0) > 0.3 || rng() > WALK_SHARE) continue
         if (chai && Math.hypot(rec.x - chai.x, rec.z - chai.z) < 9) continue
         const near = route.nearest(rec.x, rec.z)
-        const offset = near.offset
+        // someone standing on the kerb walks just outside it (no more than half a metre from where they stood)
+        const kerb = route.widthAt(near.s) / 2 + 0.75
+        const offset = Math.abs(near.offset) < kerb && kerb - Math.abs(near.offset) <= 0.5 ? Math.sign(near.offset || 1) * kerb : near.offset
         const jog = /^Jogger/.test(rec.model)
         const reach = jog ? 26 : 12
         const at = u => route.poseAt(near.s + u, offset)
@@ -273,7 +275,7 @@ export async function create(ctx) {
         a.pts = pts
         a.cum = cum
         a.len = cum[cum.length - 1]
-        a.v = jog ? 2.3 : /^SchoolKids/.test(rec.model) ? 1.15 : 0.85 + rng() * 0.35
+        a.v = jog ? 2.3 : /^SchoolKids/.test(rec.model) ? 1.15 : /^SchoolRun/.test(rec.model) ? 1 : 0.85 + rng() * 0.35
         a.pause = 1.5 + rng() * 3
         a.jog = jog
         a.tw = (-lo) / a.v // the clock starts with the figure at its home

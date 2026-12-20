@@ -13,9 +13,9 @@
  * Models are the nature pack's (BroadleafTree01-06, PineTree01-04, Bush,
  * FloweringShrub, GrassTuft, MeadowPatch, Wildflowers, Reeds, Boulder,
  * RockOutcrop) and the india / usa packs' own trees (AshokaTree, BanyanTree,
- * StreetOak). Species that have no model yet are stood in for and recorded in
- * STAND_INS below (neem, peepal and gulmohar are tinted broadleaf trees; the
- * coconut palm of the coast is a casuarina, a pine model).
+ * StreetOak) and the nature-2 pack's species (Neem, Peepal, Gulmohar,
+ * StreetMaple, CoconutPalm, Casuarina, and the broadleaf trees). Species that
+ * have no model yet are stood in for and recorded in STAND_INS below.
  *
  * Api: exclude(x, z, radius) (before the first chunk loads), rebuild(), stats().
  */
@@ -26,23 +26,23 @@ const TAU = Math.PI * 2
 
 /** species -> { models, scale: [min, max], r: crown radius at scale 1, tint: base colour multiplier, jitter } */
 export const SPECIES = {
-  neem: { models: ['BroadleafTree01', 'BroadleafTree02', 'BroadleafTree03'], scale: [0.95, 1.3], r: 3.4, tint: [1, 1, 1], jitter: 0.1 },
-  peepal: { models: ['BroadleafTree02', 'BroadleafTree03'], scale: [1, 1.35], r: 3.6, tint: [1.14, 1.1, 0.82], jitter: 0.08 },
-  gulmohar: { models: ['BroadleafTree04', 'BroadleafTree06'], scale: [0.9, 1.15], r: 3.6, tint: [1.12, 0.84, 0.72], jitter: 0.06 },
+  // art pass 2026-12-19: the Indian species have models of their own (pack nature-2); crown radii measured from the models
+  neem: { models: ['Neem'], scale: [0.95, 1.3], r: 3.2, tint: [1, 1, 1], jitter: 0.08 },
+  peepal: { models: ['Peepal'], scale: [0.95, 1.25], r: 5, tint: [1, 1, 1], jitter: 0.06 },
+  gulmohar: { models: ['Gulmohar'], scale: [0.85, 1.1], r: 5.3, tint: [1, 1, 1], jitter: 0.05 },
   ashoka: { models: ['AshokaTree'], scale: [0.9, 1.35], r: 1.4, tint: [1, 1, 1], jitter: 0.08 },
   banyan: { models: ['BanyanTree'], scale: [0.95, 1.2], r: 7, tint: [1, 1, 1], jitter: 0.05 },
-  casuarina: { models: ['PineTree01', 'PineTree02', 'PineTree03'], scale: [0.85, 1.2], r: 2.6, tint: [1.12, 1.08, 0.9], jitter: 0.08 },
+  casuarina: { models: ['Casuarina'], scale: [0.85, 1.15], r: 2.3, tint: [1, 1, 1], jitter: 0.06 },
+  coconutPalm: { models: ['CoconutPalm'], scale: [0.85, 1.2], r: 3, tint: [1, 1, 1], jitter: 0.06 },
   oak: { models: ['StreetOak'], scale: [0.95, 1.3], r: 4, tint: [1, 1, 1], jitter: 0.1 },
-  maple: { models: ['BroadleafTree04', 'BroadleafTree05', 'BroadleafTree06'], scale: [0.9, 1.2], r: 3.6, tint: [1, 1, 1], jitter: 0.1 },
+  maple: { models: ['StreetMaple', 'StreetMaple', 'BroadleafTree04', 'BroadleafTree06'], scale: [0.9, 1.2], r: 3.8, tint: [1, 1, 1], jitter: 0.1 },
   elm: { models: ['BroadleafTree05', 'BroadleafTree02', 'BroadleafTree05'], scale: [1.1, 1.4], r: 3.4, tint: [1.12, 1.02, 0.7], jitter: 0.06 },
   pine: { models: ['PineTree01', 'PineTree04', 'PineTree02', 'PineTree03'], scale: [0.9, 1.3], r: 3, tint: [1, 1, 1], jitter: 0.08 },
 }
 
 /** Where a real model is still missing (for the art directors). */
 export const STAND_INS = {
-  neem: 'tinted BroadleafTree01-03', peepal: 'tinted BroadleafTree02-03', gulmohar: 'tinted autumn BroadleafTree04/06',
-  coconutPalm: 'casuarina (PineTree01-03); a CoconutPalm model would be better on the coast',
-  cypress: 'AshokaTree; a cypress for the Taj garden',
+  cypress: 'AshokaTree; a cypress for the Taj garden (Cypress01 exists only in the unloaded anchors reference pack)',
   cherryTree: 'none: elm (tinted broadleaf) on the Mall', boxwood: 'Bush01-03',
 }
 
@@ -61,7 +61,7 @@ const ZONES = [
   { id: 'parkway', from: 2834, to: 3038, d: 16, near: 5, far: 60, usa: { oak: 0.35, maple: 0.3, pine: 0.35 }, clump: 0.5 },
   { id: 'mall', from: 3038, to: 3456, d: 8, near: 22, far: 75, usa: { elm: 0.5, maple: 0.3, oak: 0.2 } },
 ]
-const COAST_MIX = { casuarina: 0.65, neem: 0.2, pine: 0.15 }
+const COAST_MIX = { coconutPalm: 0.45, casuarina: 0.35, neem: 0.2 }
 
 /** View corridors kept free of trees: [from s, to s, side], the Taj across the river and the Capitol down the Mall. */
 const VIEW_GAPS = [[1095, 1300, 1]]
@@ -279,9 +279,9 @@ export async function create(ctx) {
       const roll = rng()
       const v = 0.92 + rng() * 0.16
       let model, scale, rank
-      if (roll < 0.45) [model, scale, rank] = [pick(rng, usa ? ['MeadowPatch03', 'MeadowPatch04'] : ['MeadowPatch01', 'MeadowPatch02', 'MeadowPatch04']), 1.8 + rng() * 1.2, rng() * 0.85]
+      if (roll < 0.45) [model, scale, rank] = [pick(rng, usa ? ['MeadowPatch03', 'MeadowPatch04'] : ['MeadowPatch01', 'MeadowPatch02', 'MeadowPatch04']), 0.9 + rng() * 0.4, rng() * 0.85]
       else if (roll < 0.75) [model, scale, rank] = [pick(rng, GREEN_TUFTS), 2.4 + rng() * 1.8, rng() * 0.9]
-      else if (roll < 0.9 || low) [model, scale, rank] = [pick(rng, usa ? ['Wildflowers05', 'Wildflowers06'] : ['Wildflowers01', 'Wildflowers02', 'Wildflowers03', 'Wildflowers04']), 1.8 + rng() * 1.2, 0.15 + rng() * 0.7]
+      else if (roll < 0.9 || low) [model, scale, rank] = [pick(rng, usa ? ['Wildflowers05', 'Wildflowers06'] : ['Wildflowers01', 'Wildflowers02', 'Wildflowers03', 'Wildflowers04']), 0.9 + rng() * 0.4, 0.15 + rng() * 0.7]
       else if (roll < 0.98 || usa) [model, scale, rank] = [pick(rng, usa ? ['Bush01', 'Bush03', 'Bush04', 'FloweringShrub04'] : ['FloweringShrub01', 'FloweringShrub02', 'FloweringShrub03', 'Bush02']), (near ? 0.9 : 0.8) + rng() * 0.6, 0.1 + rng() * 0.6]
       else [model, scale, rank] = [pick(rng, ['Boulder01', 'Boulder02', 'Boulder03', 'Pebbles01', 'Pebbles02']), 0.7 + rng() * 0.8, 0.2 + rng() * 0.6]
       scatter.plan.add({ model, x, z, yaw: rng() * TAU, scale, rank, tint: [v, v * (0.97 + rng() * 0.06), v], owner: 'cover', collide: false, sink: 0.03 })
@@ -405,15 +405,15 @@ export async function create(ctx) {
           const usa = bands.usa > rng() * (bands.usa + bands.india + bands.coast + 1e-6)
           const roll = rng()
           if (kind === 'field') {
-            if (roll < 0.34) { add(pick(rng, ['MeadowPatch01', 'MeadowPatch02']), pose.x, pose.z, 1.5 + rng() * 1.1, 0.2 + rng() * 0.6, v()); counts.meadow++ }
-            else if (roll < 0.52) { add(pick(rng, ['Wildflowers01', 'Wildflowers02', 'Wildflowers03', 'Wildflowers04']), pose.x, pose.z, 1.8 + rng() * 1.2, 0.3 + rng() * 0.6, v()); counts.flowers++ }
+            if (roll < 0.34) { add(pick(rng, ['MeadowPatch01', 'MeadowPatch02']), pose.x, pose.z, 0.9 + rng() * 0.4, 0.2 + rng() * 0.6, v()); counts.meadow++ }
+            else if (roll < 0.52) { add(pick(rng, ['Wildflowers01', 'Wildflowers02', 'Wildflowers03', 'Wildflowers04']), pose.x, pose.z, 0.9 + rng() * 0.4, 0.3 + rng() * 0.6, v()); counts.flowers++ }
             else if (roll < 0.62) { add(pick(rng, DRY_TUFTS), pose.x, pose.z, 2.4 + rng() * 1.6, 0.4 + rng() * 0.6, v()); counts.tuft++ }
           } else if (roll < 0.62) {
             const model = usa ? pick(rng, GREEN_TUFTS) : pick(rng, DRY_TUFTS)
             add(model, pose.x, pose.z, 2.4 + rng() * 2, rng() * 0.9, v())
             counts.tuft++
           } else if (roll < 0.7 && (kind === 'lawn' || kind === 'bank' || kind === 'dust')) {
-            add(pick(rng, usa ? ['MeadowPatch03', 'MeadowPatch04', 'Wildflowers05', 'Wildflowers06'] : ['MeadowPatch01', 'Wildflowers01', 'MeadowPatch02']), pose.x, pose.z, 1.5 + rng() * 1.0, 0.2 + rng() * 0.7, v())
+            add(pick(rng, usa ? ['MeadowPatch03', 'MeadowPatch04', 'Wildflowers05', 'Wildflowers06'] : ['MeadowPatch01', 'Wildflowers01', 'MeadowPatch02']), pose.x, pose.z, 0.9 + rng() * 0.4, 0.2 + rng() * 0.7, v())
             counts.meadow++
           } else if (roll < 0.74 && off > base + 3) {
             add(pick(rng, ['Boulder01', 'Boulder02', 'Boulder03', 'Boulder04', 'Boulder05', 'Pebbles01', 'Pebbles02']), pose.x, pose.z, 0.8 + rng() * 1.1, 0.2 + rng() * 0.7, v())
@@ -434,8 +434,8 @@ export async function create(ctx) {
           if (terrain.biomeAt(pose.x, pose.z).kind !== 'field') continue
           if (excl.hit(pose.x, pose.z, 1, new Set(['tree-crown', 'plant']))) continue
           const roll = rng()
-          if (roll < 0.5) { add(pick(rng, ['MeadowPatch01', 'MeadowPatch02', 'MeadowPatch04']), pose.x, pose.z, 1.7 + rng() * 1.2, 0.25 + rng() * 0.75, v()); counts.meadow++ }
-          else if (roll < 0.8) { add(pick(rng, ['Wildflowers01', 'Wildflowers02', 'Wildflowers03', 'Wildflowers04']), pose.x, pose.z, 2 + rng() * 1.4, 0.25 + rng() * 0.75, v()); counts.flowers++ }
+          if (roll < 0.5) { add(pick(rng, ['MeadowPatch01', 'MeadowPatch02', 'MeadowPatch04']), pose.x, pose.z, 0.9 + rng() * 0.4, 0.25 + rng() * 0.75, v()); counts.meadow++ }
+          else if (roll < 0.8) { add(pick(rng, ['Wildflowers01', 'Wildflowers02', 'Wildflowers03', 'Wildflowers04']), pose.x, pose.z, 0.9 + rng() * 0.4, 0.25 + rng() * 0.75, v()); counts.flowers++ }
         }
       }
     }
@@ -514,7 +514,7 @@ export async function create(ctx) {
           let model
           let scale
           if (roll < 0.5) [model, scale] = [pick(rng, usa ? GREEN_TUFTS : DRY_TUFTS), 2.4 + rng() * 2]
-          else if (roll < 0.78) [model, scale] = [pick(rng, usa ? ['Wildflowers05', 'Wildflowers06', 'MeadowPatch03'] : ['Wildflowers01', 'Wildflowers02', 'Wildflowers03', 'Wildflowers04', 'MeadowPatch01']), 1.8 + rng() * 1.2]
+          else if (roll < 0.78) [model, scale] = [pick(rng, usa ? ['Wildflowers05', 'Wildflowers06', 'MeadowPatch03'] : ['Wildflowers01', 'Wildflowers02', 'Wildflowers03', 'Wildflowers04', 'MeadowPatch01']), 0.9 + rng() * 0.4]
           else if (roll < 0.93 && seg !== 'delhi' && seg !== 'market') [model, scale] = [pick(rng, usa ? ['Bush01', 'Bush03', 'Bush04', 'FloweringShrub04'] : ['FloweringShrub01', 'FloweringShrub02', 'FloweringShrub03', 'Bush02']), 0.9 + rng() * 0.8]
           else if (off > base + 3) [model, scale] = [pick(rng, ['Boulder01', 'Boulder02', 'Boulder03', 'Boulder04', 'Pebbles01', 'Pebbles02']), 0.8 + rng() * 1.0]
           else continue

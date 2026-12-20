@@ -51,10 +51,10 @@ const OUTFITS = [1, 2, 3]
 const CLASSICS = [
   { id: 'driver', pack: HERO_PACK, driver: 'Driver', name: 'The Driver', blurb: 'Goggles, scarf, and a long way to go.', always: true },
   { id: 'riya', pack: CAST_PACK, driver: 'DriverRiya', name: 'Riya', blurb: 'Salwar kameez, dupatta over one shoulder.' },
-  { id: 'sardar', pack: CAST_PACK, driver: 'DriverSardar', name: 'Sardar', blurb: 'Pagri, kurta, both hands on the wheel.' },
+  { id: 'dadaji', pack: CAST_PACK, driver: 'DriverDadaji', name: 'Dadaji', blurb: 'Kurta, waistcoat and a flat cap.' },
   { id: 'dadi', pack: CAST_PACK, driver: 'DriverDadi', name: 'Dadi', blurb: 'Sari, spectacles, no hurry at all.' },
   { id: 'coder', pack: CAST_PACK, driver: 'DriverCoder', name: 'Coder', blurb: 'Hoodie, headphones, a bag of cables.' },
-  { id: 'ranger', pack: CAST_PACK, driver: 'DriverRanger', name: 'Park Ranger', blurb: 'Wide brim, for the American half.' },
+  { id: 'ranger', pack: CAST_PACK, driver: 'DriverRanger', name: 'Hiker', blurb: 'Wide brim, for the American half.' },
 ]
 
 /** Every driver the car can hold: the 18 outfits first, then the Classics. */
@@ -87,7 +87,7 @@ export async function create(ctx) {
 
   const state = {
     vehicle: VEHICLES.find(entry => entry.id === stored.vehicle) ? stored.vehicle : 'runabout',
-    hero: HEROES.find(entry => entry.id === stored.hero) ? stored.hero : 'driver',
+    hero: (id => (HEROES.find(entry => entry.id === id) ? id : 'driver'))(stored.hero === 'sardar' ? 'dadaji' : stored.hero), // a saved pick of the retired id keeps its seat
   }
 
   function read() {
@@ -456,7 +456,12 @@ export async function create(ctx) {
       write()
       return
     }
-    await select(state.vehicle, state.hero).catch(() => {})
+    // The state already holds the saved pick, but the car still holds what it started with (the Runabout
+    // and the Driver), and select() does nothing for a pick equal to the state: start from what the car holds.
+    const saved = { vehicle: state.vehicle, hero: state.hero }
+    state.vehicle = 'runabout'
+    state.hero = 'driver'
+    await select(saved.vehicle, saved.hero).catch(() => {})
     syncWalker(state.hero)
   }
 

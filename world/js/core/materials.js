@@ -198,7 +198,8 @@ export async function create(ctx) {
     Foliage: patch(new THREE.MeshLambertMaterial({ name: 'Foliage', vertexColors: true }), { wind: 'sway' }),
     Cloth: patch(new THREE.MeshLambertMaterial({ name: 'Cloth', vertexColors: true, side: THREE.DoubleSide }), { wind: 'flutter' }),
     Gold: new THREE.MeshStandardMaterial({ name: 'Gold', color: 0xd9ad4e, metalness: 1, roughness: 0.3 }),
-    Glass: new THREE.MeshStandardMaterial({ name: 'Glass', color: 0x14110d, metalness: 0, roughness: 0.07, envMapIntensity: 1.3 }),
+    // The far LOD panes' lower colour, glossy, reflecting the painted sky (see buildSkyEnvironment).
+    Glass: new THREE.MeshStandardMaterial({ name: 'Glass', color: 0x5e7286, metalness: 0, roughness: 0.15, envMapIntensity: 1.3 }),
     // Unlit: the vertex colour is the lamp's tint, the material colour its strength.
     Glow: new THREE.MeshBasicMaterial({ name: 'Glow', vertexColors: true, color: new THREE.Color(1.5, 1.5, 1.5) }),
     Screen: new THREE.MeshStandardMaterial({
@@ -264,6 +265,8 @@ export async function create(ctx) {
     const previous = api.env
     api.env = texture
     for (const name of REFLECTIVE) {
+      // Glass keeps its own sky reflection once it has one.
+      if (name === 'Glass' && skyEnv) continue
       const material = materials[name]
       // Only the first map changes the shader; a swap is a uniform update.
       if (!material.envMap) material.needsUpdate = true
@@ -280,11 +283,46 @@ export async function create(ctx) {
 
   function dispose() {
     offMood()
+    offSky()
+    clearTimeout(skyTimer)
+    if (skyEnv) skyEnv.dispose()
     for (const material of Object.values(materials)) material.dispose()
     for (const material of depthMaterials.values()) material.dispose()
     screenOff.dispose()
     if (api.env) api.env.dispose()
   }
+
+  // Glass reflects the painted sky dome rather than the studio room. A small PMREM of the dome
+  // costs 6-9 ms to build, so it is rebuilt at most every few seconds while the mood moves.
+  const SKY_REBUILD_MS = 4000
+  let skyEnv = null
+  let skyTimer = 0
+  let skyBuilt = -Infinity
+  function buildSkyEnvironment() {
+    skyTimer = 0
+    const dome = ctx.systems && ctx.systems.sky && ctx.systems.sky.dome
+    if (!dome) {
+      skyTimer = setTimeout(buildSkyEnvironment, 500)
+      return
+    }
+    const scene = new THREE.Scene()
+    const copy = new THREE.Mesh(dome.geometry, dome.material)
+    copy.scale.setScalar(50)
+    copy.frustumCulled = false
+    scene.add(copy)
+    const pmrem = new THREE.PMREMGenerator(ctx.renderer.instance)
+    const target = pmrem.fromScene(scene, 0.02, 0.1, 200)
+    pmrem.dispose()
+    const glass = materials.Glass
+    if (!glass.envMap) glass.needsUpdate = true
+    glass.envMap = target.texture
+    if (skyEnv) skyEnv.dispose()
+    skyEnv = target
+    skyBuilt = performance.now()
+  }
+  const offSky = ctx.events.on('mood:change', () => {
+    if (!skyTimer) skyTimer = setTimeout(buildSkyEnvironment, Math.max(0, skyBuilt + SKY_REBUILD_MS - performance.now()))
+  })
 
   const api = { get, has, names: MATERIAL_NAMES, uniforms, patch, tint, depth, setWind, setEnvironment, env: null, update, dispose }
 

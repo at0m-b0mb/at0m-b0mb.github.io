@@ -44,7 +44,7 @@ const IDLE_AFTER_S = 4
 const LANDMARK_LEAD = 320
 
 /** Route order of the packs (plan 7.2), for the idle prefetch. */
-const ROUTE_ORDER = ['hero', 'india', 'landmarks-india', 'nature', 'people', 'civic', 'landmarks-usa-1', 'landmarks-usa-2', 'landmarks-usa-3', 'usa', 'homes', 'civic-2', 'civic-3', 'people-2', 'people-3', 'fauna', 'countryside-in', 'india-streets', 'countryside-us', 'usa-streets', 'vehicles', 'parks-us', 'festive']
+const ROUTE_ORDER = ['hero', 'india', 'landmarks-india', 'nature', 'nature-2', 'people', 'civic', 'landmarks-usa-1', 'landmarks-usa-2', 'landmarks-usa-3', 'usa', 'homes', 'civic-2', 'civic-3', 'people-2', 'people-3', 'fauna', 'countryside-in', 'india-streets', 'countryside-us', 'usa-streets', 'vehicles', 'parks-us', 'festive']
 
 /**
  * @param {object} ctx

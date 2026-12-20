@@ -343,7 +343,7 @@ const ATTRACTIONS = [
     asset: asset('LincolnMemorial', 'landmarks-usa-3'), footprint: [41, 36], height: 16.1, arrive: arrive(1377.3, -100.7, 85),
     view: { s: 3000, bearingDeg: 80, distance: 90, note: 'the white colonnade on its stair, beside the Mall road' },
     camera: { elevation: 16, distance: 80, lift: 8 },
-    pieces: [{ id: 'lincoln-temple', name: 'Lincoln Memorial', asset: asset('LincolnMemorial', 'landmarks-usa-3'), x: 1431.7, z: -86.9, facingDeg: 264, size: [41, 36, 16.1], collide: true }],
+    pieces: [{ id: 'lincoln-temple', name: 'Lincoln Memorial', asset: asset('LincolnMemorial', 'landmarks-usa-3'), x: 1431.7, z: -86.9, facingDeg: 264, size: [41, 36, 16.1], collide: true, reserveRadius: 24 }], // the stair reaches 23.5 m out: nothing grows on it
   },
   {
     id: 'indiagate', title: 'India Gate', priority: 'C', plaque: ['INDIA GATE', 'DELHI'], x: -610, z: 70, radius: 24, facingDeg: 180,

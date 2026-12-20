@@ -163,7 +163,8 @@ const materials = {
   Cloth: withWind(new THREE.MeshLambertMaterial({ name: 'Cloth', vertexColors: true, side: THREE.DoubleSide }), 'flutter'),
   Gold: new THREE.MeshStandardMaterial({ name: 'Gold', color: 0xd9ad4e, metalness: 1, roughness: 0.3, envMap: environment }),
   Glass: new THREE.MeshStandardMaterial({
-    name: 'Glass', color: 0x14110d, metalness: 0, roughness: 0.07, envMap: environment, envMapIntensity: 1.3,
+    // The world's Glass (core/materials.js); there it reflects the sky dome, here the studio room.
+    name: 'Glass', color: 0x5e7286, metalness: 0, roughness: 0.15, envMap: environment, envMapIntensity: 1.3,
   }),
   Glow: new THREE.MeshBasicMaterial({ name: 'Glow', vertexColors: true, color: new THREE.Color(1.5, 1.5, 1.5) }),
   Screen: new THREE.MeshStandardMaterial({

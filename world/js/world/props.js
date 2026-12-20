@@ -60,14 +60,18 @@ const FRONTAGE = [
 
 /** Civic models placed along a row in place of a blockout row that has no model of its own. */
 const CIVIC_ROWS = {
-  'newyork-shore': { models: ['PostOfficeUS', 'Cinema', 'Bank', 'FireStationUS', 'TrainStationUS', 'PostOfficeUS', 'Bank'], gap: 5, tints: BRICK_TINTS },
-  'harbour-warehouses': { models: ['TrainStationUS', 'FireStationUS', 'PostOfficeUS', 'Cinema'], gap: 7, tints: [null, [0.95, 0.92, 0.9]] },
-  'coast-godowns': { models: ['PostOfficeIN', 'FireStationIN', 'PostOfficeIN'], gap: 6, tints: [null, [1.08, 1.1, 1.3], [1.06, 0.98, 1.6]] },
-  'mall-halls': { models: ['PublicLibrary01', 'Bank', 'PublicLibrary02', 'Cinema'], gap: 18, tints: [null] },
-  // Art pass 2026-12-13: the avenue into Times Square and the canyon after it stood as tall grey-white slabs;
-  // the theatre, bank and fire house make a lit street of brick until the avenue towers are built.
-  'avenue-left': { models: ['Cinema', 'Bank', 'FireStationUS', 'Cinema'], gap: 1.5, tints: BRICK_TINTS },
-  'avenue-right': { models: ['Bank', 'Cinema', 'FireStationUS', 'Bank'], gap: 1.5, tints: BRICK_TINTS },
+  // Art pass 2026-12-19: the street rows use the usa-streets pack's midrise blocks (shopfronts, awnings) and brick
+  // warehouses, built for these rows; the civic halls stay as single frontage pieces and on the Mall.
+  'newyork-shore': { models: ['MidriseBlockC', 'BrickWarehouseA', 'MidriseBlockF', 'Bank', 'MidriseBlockA', 'BrickWarehouseD'], gap: 5, tints: BRICK_TINTS },
+  'harbour-warehouses': { models: ['BrickWarehouseB', 'BrickWarehouseE', 'BrickWarehouseC', 'BrickWarehouseF', 'BrickWarehouseA', 'BrickWarehouseD'], gap: 6, tints: [null, [0.95, 0.92, 0.9]] },
+  // the Mumbai dock godowns (pack india, art pass 2026-12-19): three colourways of their own, so no tint
+  'coast-godowns': { models: ['Godown01', 'Godown02', 'Godown03'], gap: 6, tints: [null] },
+  // the Mall keeps its museum-like halls (no cinema on the Mall)
+  'mall-halls': { models: ['PublicLibrary01', 'Bank', 'PublicLibrary02'], gap: 18, tints: [null] },
+  // Art pass 2026-12-13: the avenue into Times Square and the canyon after it stood as tall grey-white slabs.
+  // Art pass 2026-12-19: the midrise blocks with their shop storeys make the avenue; one cinema stays on each side.
+  'avenue-left': { models: ['MidriseBlockB', 'Cinema', 'MidriseBlockD'], gap: 1.5, tints: BRICK_TINTS },
+  'avenue-right': { models: ['MidriseBlockE', 'MidriseBlockC', 'Cinema'], gap: 1.5, tints: BRICK_TINTS },
   'canyon-left': { models: ['Cinema', 'Bank'], gap: 1.5, tints: BRICK_TINTS },
   'canyon-right': { models: ['FireStationUS', 'Cinema'], gap: 1.5, tints: BRICK_TINTS },
 }
@@ -124,6 +128,14 @@ export async function create(ctx) {
     return record
   }
 
+  /** Length of the facade line at this offset over `width` of centre line, per metre (1 on a straight). */
+  function facadeStretch(s, width, offset) {
+    const a = route.poseAt(s - width / 2, offset)
+    const b = route.poseAt(s + width / 2, offset)
+    const k = Math.hypot(b.x - a.x, b.z - a.z) / width
+    return k > 0.5 && k < 2 ? k : 1
+  }
+
   function rows(plan) {
     reserveSites(ctx, scatter)
     const byId = new Map(layout.buildings.map(row => [row.id, row]))
@@ -158,13 +170,23 @@ export async function create(ctx) {
         }
         const m = modelOf(shop || face)
         const width = (m.box.max.x - m.box.min.x) * (shop ? 1 : sx)
-        const s = cursor + width / 2
-        if (s + width / 2 > row.to + 0.5) break
+        // the terraces touch at their fronts: on a bend the facade line is longer (outside) or shorter (inside)
+        // than the centre line, so the step along s is the house's width measured on the facade line
+        const stretch = village ? 1 : facadeStretch(cursor + width / 2, width, row.side * row.setback)
+        const span = width / stretch
+        // and the box, not the origin, is centred on its share of the row (some fronts are not symmetric)
+        const box = ((!shop && mirror && modelOf(face + '~m')) || m).box
+        const mid = ((box.min.x + box.max.x) / 2) * (shop ? 1 : sx)
+        const s = cursor + span / 2 - (village ? 0 : (row.side < 0 ? mid : -mid) / stretch)
+        if (cursor + span > row.to + 0.5) break
         const tint = DELHI_TINTS[Math.floor(rng() * DELHI_TINTS.length)]
-        const jitter = (rng() - 0.5) * 0.12
+        // a slight splay and stagger only (2026-12-20: more opened slits between neighbours)
+        const jitter = (rng() - 0.5) * 0.06
+        // the splay turns the house about its origin, behind the front: slide it back so the front corners stay put
+        const sAt = village || shop ? s : s + (row.side * box.max.z * sz * Math.sin(jitter)) / stretch
         const model = shop ? shop : face
-        const rec = frontage(model, s, row.side, row.setback + (village ? 2 : rng() * 0.5 - 0.1), shop ? { owner: 'building' } : { sx, sy, sz, mirror, tint: face === 'DelhiHouse' ? tint : null, yawJitter: jitter, owner: 'building' })
-        cursor += width + (village ? row.gap * (0.6 + rng()) : row.gap)
+        const rec = frontage(model, sAt, row.side, row.setback + (village ? 2 : rng() * 0.25 - 0.05), shop ? { owner: 'building' } : { sx, sy, sz, mirror, tint: face === 'DelhiHouse' ? tint : null, yawJitter: jitter, owner: 'building' })
+        cursor += span + (village ? row.gap * (0.6 + rng()) : row.gap)
         if (rec) {
           n++
           last = rec
@@ -288,6 +310,8 @@ export async function create(ctx) {
   const HYDRANT_ZONES = [[1810, 2005, 52], [2030, 2200, 44], [2262, 2450, 60], [2462, 2672, 48], [2692, 2830, 70], [3050, 3400, 90]]
   const MAILBOX_ZONES = [[1830, 2000, 85], [2300, 2440, 80], [2470, 2670, 72], [2700, 2830, 80]]
   const LADDERS = [2122, 2300, 2470, 2560, 2650, 2845, 3045, 3160]
+  /** Crossings of the harbour, the parkway and the Mall get a mast arm on the right; the rowhouse streets keep posts. */
+  const MAST_ARMS = new Set([2300, 2845, 3045, 3160])
   const BENCH_ZONES = [
     { from: 1815, to: 2000, step: 42, off: 5.3, sides: [1] },
     { from: 2270, to: 2445, step: 46, off: 5.3, sides: [1] },
@@ -327,6 +351,24 @@ export async function create(ctx) {
       }
     }
     return null
+  }
+
+  /**
+   * A mast-arm signal (art pass 2026-12-19) on the right-hand kerb before a crossing: the pole keeps the props'
+   * clearance, the 5 m arm reaches over the near lane and the heads face the car coming up the road. The model's
+   * arm runs along its +X and its heads face +Z, so it stands mirrored and turned a quarter from facing the road.
+   */
+  function mastArm(s) {
+    for (const ds of [0, 2.5, -2.5]) {
+      const off = clearOff(s + ds, 1, 4.15, PROP_R.TrafficLight)
+      const p = route.poseAt(s + ds, off)
+      if (!free(p.x, p.z, 0.5) || route.water(p.x, p.z)) continue
+      const yaw = p.heading + HALF_PI + HALF_PI
+      scatter.plan.add({ model: 'TrafficLightArm', mirror: true, x: p.x, z: p.z, yaw, rank: 0, owner: 'prop', sink: 0.04 })
+      excl.circle(p.x, p.z, 0.6, 'prop')
+      return true
+    }
+    return false
   }
 
   /** Put a prop beside the road: its yaw faces the road (or along it). */
@@ -380,7 +422,8 @@ export async function create(ctx) {
     }
     for (const s of LADDERS) {
       for (const side of [-1, 1]) {
-        if (beside('TrafficLight', s - 3.2, side, 4.15, { rank: 0 })) bump('trafficLight')
+        if (side > 0 && MAST_ARMS.has(s) && mastArm(s - 3.2)) bump('mastArm')
+        else if (beside('TrafficLight', s - 3.2, side, 4.15, { rank: 0 })) bump('trafficLight')
       }
     }
     info.furniture.total = counts

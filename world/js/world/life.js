@@ -27,6 +27,7 @@ export const CAST = {
   cricket: n3('CricketKids'), dog: n3('DogWalker'), reader: n3('ElderReader'), fisher: n3('FisherFolk'), kite: n3('KiteFlyer'),
   office: n3('OfficeGoer'), student: n3('Student'),
   bench: n3('BenchElder'), cart: n3('CartVendor'), jogger: n3('Jogger'), pier: n3('PierFisher'), prof: n3('Professor'), quad: n3('QuadStudents'),
+  school: n3('SchoolRun'), // Baltimore children walked to school hand in hand (jointed since 2026-12-20: they walk)
 }
 
 /** Walkers per 100 m of road by district: [from, to, count per 100 m, cast, side offsets [min, max] from the centre line, no-go zones]. */
@@ -37,10 +38,11 @@ const WALKERS = [
   { id: 'countryside', from: 640, to: 1070, d: 1, cast: ['sari', 'salwar'], off: [4.5, 7] },
   { id: 'river', from: 1080, to: 1350, d: 2.5, cast: ['salwar', 'office', 'kite'], off: [5, 12], sides: [1] },
   { id: 'coast', from: 1360, to: 1520, d: 3, cast: ['fisher', 'fisher', 'sari'], off: [6, 20], sides: [1, -1] },
-  { id: 'newyork', from: 1810, to: 2005, d: 7, cast: ['office', 'jogger', 'dog', 'kite', 'student', 'sari'], off: [4.6, 8], sides: [1] },
-  { id: 'timessquare', from: 2030, to: 2200, d: 26, cast: ['office', 'student', 'prof', 'dog', 'salwar', 'office', 'jogger'], off: [3.3, 8] },
-  { id: 'harbour', from: 2270, to: 2445, d: 5, cast: ['office', 'dog', 'jogger', 'student'], off: [4.5, 9] },
-  { id: 'rowhouses', from: 2465, to: 2672, d: 4, cast: ['office', 'student', 'dog', 'jogger'], off: [3.6, 4.7] },
+  // (art pass 2026-12-19: each country's cast mostly in its own country; a sari or salwar kameez now and then in New York)
+  { id: 'newyork', from: 1810, to: 2005, d: 7, cast: ['office', 'jogger', 'dog', 'kite', 'student', 'office', 'jogger', 'student', 'dog', 'sari'], off: [4.6, 8], sides: [1] },
+  { id: 'timessquare', from: 2030, to: 2200, d: 26, cast: ['office', 'student', 'prof', 'dog', 'office', 'jogger', 'student', 'office', 'prof', 'dog', 'office', 'salwar', 'jogger', 'student'], off: [3.3, 8] },
+  { id: 'harbour', from: 2270, to: 2445, d: 5, cast: ['office', 'dog', 'jogger', 'student', 'school'], off: [4.5, 9] },
+  { id: 'rowhouses', from: 2465, to: 2672, d: 4, cast: ['office', 'school', 'student', 'dog', 'school', 'jogger'], off: [3.6, 4.7] },
   { id: 'campus', from: 2695, to: 2830, d: 9, cast: ['student', 'quad', 'prof', 'student'], off: [4, 14] },
   { id: 'parkway', from: 2850, to: 2960, d: 1.5, cast: ['jogger', 'dog'], off: [5, 9], sides: [-1] },
   { id: 'mall', from: 3050, to: 3330, d: 8, cast: ['jogger', 'dog', 'kite', 'student', 'office', 'reader'], off: [5, 26] },

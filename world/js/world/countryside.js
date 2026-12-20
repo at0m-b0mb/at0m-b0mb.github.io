@@ -116,7 +116,14 @@ export async function create(ctx) {
     for (let s = from; s < to; s += 2.4) {
       for (const side of [-1, 1]) {
         if (rng() < 0.3) continue
-        small(kinds[Math.floor(rng() * kinds.length)], s + rng() * 1.6, side, 4.2 + rng() * 3.4, 0.45, { turn: rng() * 6.28, rank: rng() * 0.9, gap: 0.9, scale: 1.6 + rng() * 1.2 })
+        // the same draws in the same order as before; the wild flowers are built at world size (art pass 2026-12-19)
+        const kind = kinds[Math.floor(rng() * kinds.length)]
+        const at = s + rng() * 1.6
+        const dist = 4.2 + rng() * 3.4
+        const turn = rng() * 6.28
+        const rank = rng() * 0.9
+        const k = rng()
+        small(kind, at, side, dist, 0.45, { turn, rank, gap: 0.9, scale: /^Wildflowers/.test(kind) ? 0.9 + k * 0.4 : 1.6 + k * 1.2 })
       }
     }
   }

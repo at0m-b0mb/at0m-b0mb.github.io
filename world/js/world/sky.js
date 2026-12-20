@@ -27,6 +27,8 @@ import { MOODS, createMood } from '../config.js'
 const DOME_RADIUS = 1
 let SUN_DISTANCE = 900
 const SUN_SIZE = 26
+/** Radius of the pack sun's outer ring (its rays start beyond it), in the pack's units. */
+const SUN_RIM = 0.89
 const MOON_SIZE = 30
 const CLOUD_COUNT = 14
 const EMIT_EVERY = 0.5
@@ -176,12 +178,37 @@ export async function create(ctx) {
     })
     return node
   }
+  /**
+   * The pack's sun has sixteen pointed rays round a ringed disc. The world keeps the disc (every triangle that
+   * starts inside SUN_RIM of the centre, 1.4 up) and paints soft rings instead (art pass 2026-12-20).
+   */
+  function dropRays(node) {
+    node.traverse(child => {
+      if (!child.isMesh || !child.geometry.index) return
+      const geometry = child.geometry.clone()
+      const p = geometry.attributes.position
+      const index = geometry.index
+      const keep = []
+      for (let t = 0; t + 2 < index.count; t += 3) {
+        let inner = Infinity
+        for (let k = 0; k < 3; k++) {
+          const i = index.getX(t + k)
+          inner = Math.min(inner, Math.hypot(p.getX(i), p.getY(i) - 1.4))
+        }
+        if (inner < SUN_RIM + 0.03) keep.push(index.getX(t), index.getX(t + 1), index.getX(t + 2))
+      }
+      geometry.setIndex(keep)
+      child.geometry = geometry
+      owned.push(geometry)
+    })
+  }
   const drifting = []
   ctx.assets
     .load(new URL('../../../assets/models/world/sky.glb', import.meta.url).href, { label: 'sky' })
     .then(() => {
       if (ctx.assets.has('Sun')) {
         const kitSun = skyCopy('Sun')
+        dropRays(kitSun)
         // The pack's discs stand on their lower edge (origin at the foot, centre 1.4 up): centre them.
         kitSun.position.y = -1.4
         const holder = new THREE.Group()
@@ -189,6 +216,19 @@ export async function create(ctx) {
         holder.scale.setScalar(SUN_SIZE / 2.8)
         sun.remove(sunDisc)
         sun.add(holder)
+        // a second and a third ring of warm light round the disc, in place of the rays
+        const body = SUN_RIM * (SUN_SIZE / 2.8)
+        for (const [from, to, color, opacity] of [[1, 1.32, 0xffd98c, 0.3], [1.32, 1.85, 0xffc878, 0.13]]) {
+          const ring = new THREE.RingGeometry(body * from, body * to, 64)
+          owned.push(ring)
+          // added light, so the rings brighten a blue sky rather than grey it
+          const glow = disc(color, opacity)
+          glow.blending = THREE.AdditiveBlending
+          const halo = new THREE.Mesh(ring, glow)
+          halo.position.z = -0.5
+          halo.renderOrder = -6
+          sun.add(halo)
+        }
       }
       const names = ['Cloud01', 'Cloud02', 'Cloud03', 'Cloud04', 'Cloud05'].filter(name => ctx.assets.has(name))
       if (!names.length) return

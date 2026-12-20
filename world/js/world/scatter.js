@@ -45,7 +45,7 @@ const CHUNK = 128
  * bounds are not read ahead of the pack. A generator that needs the box of one
  * of their models through scatter.model() must take its pack out of this set.
  */
-const NAMED_ONLY = new Set(['nature', 'people', 'people-2', 'people-3', 'fauna'])
+const NAMED_ONLY = new Set(['nature', 'nature-2', 'people', 'people-2', 'people-3', 'fauna'])
 const UPDATE_MOVE = 4
 const UPDATE_EVERY = 0.4
 /** The camera never looks out from inside a scattered model: one it stands in (box grown by this, metres) is hidden. */
@@ -206,8 +206,14 @@ function bakeColliders(node, mirror) {
   return out
 }
 
-/** A tree's far LOD: an ellipsoid in the crown's average colour on a thin trunk. */
-function massingTree(parts) {
+/**
+ * A tree's far LOD for a model with no Lod2 of its own (art pass 2026-12-19; every
+ * tree of the packs now ships its own Lod2, which the engine prefers): four
+ * faceted lobes, a crown on three lower ones, shaded from the crown's dark colour
+ * at the bottom to its light colour at the top, on a tapered trunk. About 340
+ * triangles, the size of the packs' own Lod2s.
+ */
+export function massingTree(parts) {
   const out = []
   const average = geometry => {
     const c = geometry.attributes.color
@@ -221,14 +227,32 @@ function massingTree(parts) {
     }
     return [r / c.count, g / c.count, b / c.count]
   }
-  const finish = (geometry, colour, wind) => {
+  /** The crown's light and dark colours: the averages above and below its median brightness. */
+  const tones = geometry => {
+    const c = geometry.attributes.color
+    const lum = new Float32Array(c.count)
+    for (let k = 0; k < c.count; k++) lum[k] = 0.3 * c.getX(k) + 0.59 * c.getY(k) + 0.11 * c.getZ(k)
+    const median = Float32Array.from(lum).sort()[c.count >> 1]
+    const sum = [[0, 0, 0, 0], [0, 0, 0, 0]]
+    for (let k = 0; k < c.count; k++) {
+      const t = sum[lum[k] >= median ? 0 : 1]
+      t[0] += c.getX(k)
+      t[1] += c.getY(k)
+      t[2] += c.getZ(k)
+      t[3]++
+    }
+    const avg = t => (t[3] ? [t[0] / t[3], t[1] / t[3], t[2] / t[3]] : average(geometry))
+    return { light: avg(sum[0]), dark: avg(sum[1]) }
+  }
+  const finish = (geometry, colourAt, wind) => {
     geometry = geometry.index ? geometry.toNonIndexed() : geometry
-    const count = geometry.attributes.position.count
+    const pos = geometry.attributes.position
+    const count = pos.count
     const col = new Float32Array(count * 3)
     const w = new Float32Array(count)
     for (let k = 0; k < count; k++) {
-      col.set(colour, k * 3)
-      w[k] = wind ? 0.35 + 0.65 * Math.min(1, Math.max(0, geometry.attributes.position.getY(k) / Math.max(wind, 0.01))) : 0
+      col.set(colourAt(pos.getY(k)), k * 3)
+      w[k] = wind ? 0.35 + 0.65 * Math.min(1, Math.max(0, pos.getY(k) / Math.max(wind, 0.01))) : 0
     }
     geometry.setAttribute('color', new THREE.BufferAttribute(col, 3))
     geometry.setAttribute('_wind', new THREE.BufferAttribute(w, 1))
@@ -238,6 +262,7 @@ function massingTree(parts) {
     geometry.setIndex(new THREE.BufferAttribute(idx, 1))
     return geometry
   }
+  const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
   const foliage = parts.find(p => p.material === 'Foliage')
   const matte = parts.find(p => p.material === 'Matte')
   if (foliage) {
@@ -245,21 +270,59 @@ function massingTree(parts) {
     const b = foliage.geometry.boundingBox
     const size = b.getSize(new THREE.Vector3())
     const centre = b.getCenter(new THREE.Vector3())
-    const blob = new THREE.IcosahedronGeometry(0.5, 1)
-    blob.scale(size.x * 0.96, size.y * 0.96, size.z * 0.96)
-    blob.translate(centre.x, centre.y, centre.z)
-    out.push({ material: 'Foliage', geometry: finish(blob, average(foliage.geometry).map(v => v * 0.92), b.max.y) })
+    const { light, dark } = tones(foliage.geometry)
+    const mid = mix(dark, light, 0.5)
+    // [x, y, z] offsets as fractions of the crown's size, the lobe's radius as a fraction, and its tone range
+    const lobes = [
+      [0, 0.2, 0, 0.36, mid, light],
+      [0.2, -0.1, 0.06, 0.3, dark, mid],
+      [-0.13, -0.08, 0.18, 0.3, dark, mid],
+      [-0.08, -0.12, -0.2, 0.3, dark, mix(dark, light, 0.4)],
+    ]
+    const geometries = lobes.map(([ox, oy, oz, r, lo, hi]) => {
+      const lobe = new THREE.IcosahedronGeometry(1, 1)
+      lobe.scale(size.x * r, size.y * r, size.z * r)
+      const cy = centre.y + oy * size.y
+      lobe.translate(centre.x + ox * size.x, cy, centre.z + oz * size.z)
+      const y0 = cy - size.y * r
+      const span = 2 * size.y * r
+      return finish(lobe, y => mix(lo, hi, Math.min(1, Math.max(0, (y - y0) / span)) ** 0.8), b.max.y)
+    })
+    out.push({ material: 'Foliage', geometry: mergeSimple(geometries) })
   }
   if (matte) {
     matte.geometry.computeBoundingBox()
     const b = matte.geometry.boundingBox
     const top = foliage ? foliage.geometry.boundingBox.min.y + 1 : b.max.y
     const height = Math.max(0.5, Math.min(b.max.y, top) - Math.max(b.min.y, 0))
-    const trunk = new THREE.BoxGeometry(0.5, height, 0.5)
+    const girth = foliage ? Math.min(0.45, Math.max(0.16, foliage.geometry.boundingBox.getSize(new THREE.Vector3()).x * 0.035)) : 0.25
+    const trunk = new THREE.CylinderGeometry(girth * 0.65, girth, height, 6)
     trunk.translate(0, Math.max(b.min.y, 0) + height / 2, 0)
-    out.push({ material: 'Matte', geometry: finish(trunk, average(matte.geometry), 0) })
+    const bark = average(matte.geometry)
+    out.push({ material: 'Matte', geometry: finish(trunk, () => bark, 0) })
   }
   return out
+}
+
+/** Concatenate non-indexed geometries that carry position, normal, color and _wind (and a trivial index). */
+function mergeSimple(list) {
+  const names = ['position', 'normal', 'color', '_wind']
+  const total = list.reduce((n, g) => n + g.attributes.position.count, 0)
+  const merged = new THREE.BufferGeometry()
+  for (const name of names) {
+    const size = list[0].attributes[name].itemSize
+    const array = new Float32Array(total * size)
+    let at = 0
+    for (const g of list) {
+      array.set(g.attributes[name].array, at)
+      at += g.attributes[name].array.length
+    }
+    merged.setAttribute(name, new THREE.BufferAttribute(array, size))
+  }
+  const idx = new Uint32Array(total)
+  for (let k = 0; k < total; k++) idx[k] = k
+  merged.setIndex(new THREE.BufferAttribute(idx, 1))
+  return merged
 }
 
 /** A massing LOD: one box in the model's average wall colour (used where a model has no LOD of its own). */
@@ -329,8 +392,10 @@ export const MANIFEST = {
   ],
   'parks-us': [
     { name: 'FlagPole', cull: 320 },
-    ...['FlowerBed', 'HotDogCart', 'PicnicTable'].map(name => ({ name, cull: 170 })),
-    ...['Statue', 'Fountain', 'Bandstand', 'TourBus'].map(name => ({ name, cull: 360 })),
+    { name: 'FlowerBed', cull: 170, lodNear: 35 }, // Lod1 from 35 m to the cull (no Lod2)
+    ...['HotDogCart', 'PicnicTable'].map(name => ({ name, cull: 170 })),
+    { name: 'Fountain', cull: 360, lodNear: 45 }, // Lod1 from 45 m to the cull (no Lod2)
+    ...['Statue', 'Bandstand', 'TourBus'].map(name => ({ name, cull: 360 })),
     ...['FoodTruckRed', 'FoodTruckTeal'].map(name => ({ name, cull: 240 })),
   ],
   'countryside-us': [
@@ -342,12 +407,13 @@ export const MANIFEST = {
   'india-streets': Array.from({ length: 12 }, (_, i) => ({ name: 'ShopHouse' + String(i + 1).padStart(2, '0'), massing: true, lodNear: 80, lodFar: 240 })),
   'usa-streets': ['BrickWarehouse', 'MidriseBlock'].flatMap(base => ['A', 'B', 'C', 'D', 'E', 'F'].map(k => ({ name: base + k, massing: true, lodNear: 90, lodFar: 240 }))),
   homes: ['DelhiHouseB', 'DelhiHouseC', 'DelhiHouseD', 'DelhiHouseE', 'DelhiHouseF', 'SuburbColonial', 'SuburbCraftsman', 'SuburbVictorian', 'SuburbRanch', 'SuburbCape'].map(name => ({ name, mirror: true, massing: true, lodNear: 80, lodFar: 240 })),
-  vehicles: ['01', '02', '03', '04'].map(n => ({ name: 'Hatchback' + n, cull: 160 })),
+  vehicles: ['01', '02', '03', '04'].map(n => ({ name: 'Hatchback' + n, cull: 160, lodNear: 45 })), // Lod1 from 45 m (no Lod2: Lod1 to the cull)
   india: [
     { name: 'DelhiHouse', mirror: true, massing: true, lodNear: 80, lodFar: 240 },
-    { name: 'AutoRickshaw', cull: 150 },
-    { name: 'BanyanTree' },
-    { name: 'AshokaTree', massing: 'tree', lodNear: 80 },
+    ...['Godown01', 'Godown02', 'Godown03'].map(name => ({ name, massing: true, lodNear: 80, lodFar: 240 })), // Lod1 and Lod2 since 2026-12-20
+    { name: 'AutoRickshaw', cull: 150, lodNear: 45 }, // one-mesh Lod1 from 45 m to the cull (no Lod2); colliders from LOD0
+    { name: 'BanyanTree', massing: 'tree', lodNear: 80, lodFar: 220 },
+    { name: 'AshokaTree', massing: 'tree', lodNear: 80, lodFar: 200 },
     { name: 'FruitCart', cull: 170 },
     { name: 'Charpai', cull: 120 },
     { name: 'HandPump', cull: 120 },
@@ -357,14 +423,16 @@ export const MANIFEST = {
     { name: 'CornerStore', massing: true, lodNear: 80, lodFar: 240 },
     { name: 'StreetLamp', cull: 200 },
     { name: 'FireHydrant', cull: 110 },
-    { name: 'StreetOak', massing: 'tree', lodNear: 80 },
+    { name: 'StreetOak', massing: 'tree', lodNear: 80, lodFar: 200 },
     { name: 'TrafficLight', cull: 200 },
+    { name: 'TrafficLightArm', mirror: true, cull: 220 },
     { name: 'ParkBench', cull: 150 },
     { name: 'Mailbox', cull: 110 },
   ],
+  // the leafy trees (art pass 2026-12-19): the broadleaf autumn trees and the species of India and the coast, each with Lod1 and Lod2
+  'nature-2': [...range('BroadleafTree', 6), 'Neem', 'Peepal', 'Gulmohar', 'StreetMaple', 'CoconutPalm', 'Casuarina'].map(name => ({ name, massing: 'tree', lodNear: 70, lodFar: 200 })),
   nature: [
-    ...range('BroadleafTree', 6).map(name => ({ name, lodNear: 70, lodFar: 200 })),
-    ...range('PineTree', 4).map(name => ({ name, massing: 'tree', lodNear: 80 })),
+    ...range('PineTree', 4).map(name => ({ name, massing: 'tree', lodNear: 80, lodFar: 200 })),
     ...range('Bush', 4).map(name => ({ name, cull: 220, colliders: false })),
     ...range('FloweringShrub', 4).map(name => ({ name, cull: 200, colliders: false })),
     ...flat(range('GrassTuft', 6)),
@@ -379,16 +447,16 @@ export const MANIFEST = {
     { name: 'TreeStump02', cull: 120 },
   ],
   civic: ['SchoolIN', 'SchoolUS', 'HospitalIN', 'HospitalUS', 'FireStationIN', 'FireStationUS'].map(name => ({ name, lodNear: 90, lodFar: 260 })),
-  'civic-2': ['Bank', 'Cinema', 'PostOfficeIN', 'PostOfficeUS', 'PublicLibrary01', 'PublicLibrary02', 'RailwayStationIN', 'TrainStationUS'].map(name => ({ name, lodNear: 90, lodFar: 260 })),
+  'civic-2': ['Bank', 'Cinema', 'PostOfficeIN', 'PostOfficeUS', 'PublicLibrary01', 'PublicLibrary02', 'RailwayStationIN', 'TrainStationUS', 'TrainStationUSHall'].map(name => ({ name, lodNear: 90, lodFar: 260 })),
   'civic-3': ['PetrolPump', 'Playground', 'Park01', 'Park02', 'Park03', 'CricketGround', 'BaseballField'].map(name => ({ name })),
   people: [
     ...range('ChaiSeller', 3), ...range('FruitVendor', 3), ...range('SchoolKids', 3), ...range('Shopkeeper', 3),
     ...range('StoopSitters', 3), ...range('WomanSalwar', 3), ...range('WomanSari', 3),
-  ].map(name => ({ name, cull: 130, lodNear: 28 })),
+  ].map(name => ({ name, cull: 130, lodNear: 40 })), // crisp Lod1s since 2026-12-19; LOD0 to 40 m, as puppets.js NEAR
   'people-2': [
     ...range('CricketKids', 3), ...range('DogWalker', 3), ...range('ElderReader', 3), ...range('FisherFolk', 3),
     ...range('KiteFlyer', 3), ...range('OfficeGoer', 3), ...range('Student', 3),
-  ].map(name => ({ name, cull: 130, lodNear: 28 })),
+  ].map(name => ({ name, cull: 130, lodNear: 40 })), // crisp Lod1s since 2026-12-19; LOD0 to 40 m, as puppets.js NEAR
   // the animals of motion-life.js; each bird has a Flight twin it shows in the air, parked under the ground until then
   fauna: [
     'HumpedCow', 'HumpedCowLying', 'WaterBuffalo', 'Horse', 'WhiteTailedDeer', 'Goat', 'StrayDog', 'Monkey', 'Raccoon', 'Squirrel',
@@ -396,8 +464,8 @@ export const MANIFEST = {
   ].map(name => ({ name, cull: 140, lodNear: 26 })),
   'people-3': [
     ...range('BenchElder', 3), ...range('CartVendor', 3), ...range('Jogger', 3), ...range('PierFisher', 3),
-    ...range('Professor', 3), ...range('QuadStudents', 3),
-  ].map(name => ({ name, cull: 130, lodNear: 28 })),
+    ...range('Professor', 3), ...range('QuadStudents', 3), ...range('SchoolRun', 3),
+  ].map(name => ({ name, cull: 130, lodNear: 40 })), // crisp Lod1s since 2026-12-19; LOD0 to 40 m, as puppets.js NEAR
 }
 
 // ------------------------------------------------------------------ engine
@@ -1031,6 +1099,8 @@ export function reserveSites(ctx, scatter) {
       }
       if (x === undefined) continue
       scatter.excl.obb(x, z, piece.facing || 0, w / 2, d / 2, 'site')
+      // a model reaching past its layout box (the Lincoln Memorial's stair) keeps a clear circle as well
+      if (piece.reserveRadius) scatter.excl.circle(x, z, piece.reserveRadius, 'site')
     }
     scatter.excl.circle(site.arrive.x, site.arrive.z, 4.5, 'site')
   }

@@ -85,10 +85,16 @@ const PLACE = {
   // to the basin; the rooftop studio a terrace of three Delhi houses, the middle one
   // a little taller with its pink barsati on the roof.
   'library-model': { site: 'library', asset: { name: 'PublicLibrary02', pack: 'civic-2' }, x: 1225, z: -392, facingDeg: 345, scale: 1.12, hides: ['library-hall'] },
-  'workshop-model': { site: 'workshop', asset: { name: 'TrainStationUS', pack: 'civic-2' }, x: 1075, z: -215, facingDeg: 270, hides: ['workshop-hall'] },
-  'studio-house-l': { site: 'studio', asset: { name: 'DelhiHouse', pack: 'india' }, local: [-4.9, 0, 0], hides: ['studio-block'] },
+  // Art pass 2026-12-19: the workshop is the station's hall variant (brick plinth and forecourt, no tracks).
+  'workshop-model': { site: 'workshop', asset: { name: 'TrainStationUSHall', pack: 'civic-2' }, x: 1075, z: -215, facingDeg: 270, hides: ['workshop-hall'] },
+  // (art pass 2026-12-19: the two side houses are the homes pack's turquoise and lime-washed fronts, not copies of the middle one)
+  'studio-house-l': { site: 'studio', asset: { name: 'DelhiHouseB', pack: 'homes' }, local: [-4.9, 0, 0], hides: ['studio-block'] },
   'studio-house-c': { site: 'studio', asset: { name: 'DelhiHouse', pack: 'india' }, local: [0, 0.4, 0], scale: 1.12, hides: ['studio-block'] },
-  'studio-house-r': { site: 'studio', asset: { name: 'DelhiHouse', pack: 'india' }, local: [4.9, 0, 0], hides: ['studio-block'] },
+  'studio-house-r': { site: 'studio', asset: { name: 'DelhiHouseE', pack: 'homes' }, local: [4.9, 0, 0], hides: ['studio-block'] },
+  // Art pass 2026-12-19: the campus quad's two Georgian halls (pack usa) in place of the blockout halls;
+  // their pavilion and steps (the model's +Z front) face the quad.
+  'campus-hall-west-model': { site: 'campus', asset: { name: 'CampusHall', pack: 'usa' }, x: 1210, z: -445, facingDeg: 90, hides: ['campus-hall-west'] },
+  'campus-hall-east-model': { site: 'campus', asset: { name: 'CampusHall', pack: 'usa' }, x: 1290, z: -445, facingDeg: 270, hides: ['campus-hall-east'] },
 }
 
 function homeCourt() {
