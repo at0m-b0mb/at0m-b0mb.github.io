@@ -26,7 +26,7 @@ const VILLAGE = [
   ['Charpai', -6, 7.2, 1.4], ['Tubewell', 19, 17, 0],
 ]
 const FARM = [
-  ['Farmhouse', 0, 13, 0], ['Barn', 17, 19, -0.15], ['Silo', 25, 17, 0], ['FarmWindmill', -13, 20, 0.4],
+  ['Farmhouse', 0, 13, 0], ['Barn', 17, 19, -0.15], ['Silo', 25, 17, 0], ['FarmWindmill', 7, 26, 0],
   ['Tractor', 9, 10, 1.1], ['HayBale', 13, 32, 0.2], ['HayBale', 17, 34, 1.3], ['HayBale', 21, 31, 0.7],
   ['RailFence', -6, 7.2, 0], ['RailFence', 0.2, 7.2, 0], ['RailFence', 6.4, 7.2, 0], ['WaterTower', -26, 28, 0],
 ]
@@ -241,16 +241,23 @@ export async function create(ctx) {
     skyline(rng, 2480, 2670, 1, WAREHOUSES, 30, 30)
     for (const [s, side] of [[1900, 1], [2320, -1], [2500, 1], [2620, -1], [2760, 1]]) put('WaterTower', s, side, 22, { level: 1.5 })
 
-    // ---- America: stops, parked cars, then the farms along the parkway
+    // ---- America: stops, parked cars, then the farm on the hill past the campus quad
     for (const [s, side] of [[1835, 1], [2290, 1], [2580, -1], [2720, -1], [2960, 1], [3200, -1]]) put('BusStop', s, side, 6.2)
-    put('Diner', 1872, 1, 8)
+    // on the harbour lawn past Wall Street, on the outside of the bend, so the approach sees its front and sign
+    put('Diner', 1923, 1, 11)
     for (const [s, side] of [[1945, 1], [2850, -1], [3005, 1]]) put('BillboardUS', s, side, 9, { turn: side * 0.45, level: 1.2 })
     parked(rng, 2262, 2450, 34)
     parked(rng, 2462, 2675, 22)
     parked(rng, 2690, 2830, 38)
     parked(rng, 2850, 3030, 55)
-    const farm = firstFit('Barn', [2917, 2945, 2975, 2890, 3000, 2862], -1, 19, 1.4)
-    if (farm !== null) cluster(FARM, farm - 17, -1, { level: 1.5 })
+    // the open hilltop on the outside of the bend past the campus quad: the suburb lots hold the parkway's left side
+    const farm = firstFit('Barn', [2792, 2794], -1, 19, 1.4)
+    if (farm !== null) {
+      cluster(FARM, farm - 17, -1, { level: 1.5 })
+      // keep the yard between the farmhouse, the tractor and the barn clear of trees
+      const yard = route.poseAt(farm - 8, -20)
+      excl.circle(yard.x, yard.z, 8, 'field')
+    }
     line('PowerPole', 2845, 3030, -1, 6.4, 34, { gap: 1.4, level: 1.5, sink: 0.15 })
     // ---- the parkway and the Mall: monuments and park life, placed before the crops take the ground
     for (const [s, side] of [[2862, 1], [3010, -1], [3105, 1], [3290, -1]]) put('Bandstand', s, side, 13, { level: 1.4, sink: 0.15 })

@@ -400,7 +400,9 @@ export const MANIFEST = {
   ],
   'countryside-us': [
     ...['CornField', 'PumpkinPatch'].map(name => ({ name, shadow: false, cull: 230, colliders: false })),
-    ...['Barn', 'Silo', 'FarmWindmill', 'Farmhouse', 'WaterTower', 'Diner'].map(name => ({ name, cull: 420 })),
+    ...['Barn', 'Silo', 'FarmWindmill'].map(name => ({ name, cull: 420 })),
+    { name: 'Farmhouse', cull: 420, lodNear: 90 }, // its Lod1 drops the side-wall shutters: keep LOD0 to 90 m
+    ...['WaterTower', 'Diner'].map(name => ({ name, cull: 420 })),
     ...['HayBale', 'RailFence', 'Tractor', 'BusStop'].map(name => ({ name, cull: 200 })),
     { name: 'BillboardUS', cull: 260 },
   ],
