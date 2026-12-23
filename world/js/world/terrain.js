@@ -16,7 +16,9 @@
  * lands on nothing). Mesh, collider and heightAt() share one grid and one
  * triangulation (cells split from (x+1, z) to (x, z+1)), so wheels, props and
  * pixels agree; where no fine grid exists heightAt() evaluates the ground
- * function itself, which the grids interpolate.
+ * function itself, which the grids interpolate. Each grid tells the ground
+ * its cell, so its vertices near a road or a side road stay under it and no
+ * triangle, fine or coarse, rises through a road.
  *
  * Api (ctx.terrain): corridor: true, size, heightAt(x, z) (the land, or the bridge deck on
  *   its span), landAt(x, z) (the land alone), deckAt(x, z) (deck height or null), normalAt(x, z, target),
@@ -123,7 +125,7 @@ export async function create(ctx) {
       for (let ix = 0; ix < wide; ix++) {
         const x = chunk.x0 + (ix - 1) * cell
         const z = chunk.z0 + (iz - 1) * cell
-        ground.sample(x, z, sample, coarse)
+        ground.sample(x, z, sample, coarse, cell)
         big[iz * wide + ix] = sample.y
         if (ix >= 1 && ix <= row && iz >= 1 && iz <= row) {
           info[(iz - 1) * row + ix - 1] = { s: sample.s, offset: sample.offset, half: sample.half, sd: sample.sd, water: sample.water }

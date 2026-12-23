@@ -21,7 +21,8 @@
  *   poseAt(s, offset = 0, out?)    { x, y, z, heading } at a signed offset; y is the road surface at s
  *   pointAt(s, out?)               { x, z }
  *   heightAt(s)                    road surface height (the smoothed profile of 2.2)
- *   headingAt(s), bankAt(s), widthAt(s)
+ *   headingAt(s), bankAt(s), widthAt(s)   widths ease over 24 m at each change of layout.route.widths
+ *   widthTapers                    [{ at, a, b, from, to }] those eases: the table's change at s `at`, run over [a, b]
  *   gradeAt(s)                     rise over run along the road
  *   nearest(x, z, out?)            { s, offset, distance, side: -1|1, x, z } the closest centre-line point
  *   sAt(x, z), offsetAt(x, z)      shorthands of nearest()
@@ -49,7 +50,20 @@ const BANK_PER_CURVATURE = 3
 const BANK_MAX = 0.06
 const BUCKET = 16
 const DEFAULT_SEED = 20261
+/** A change of carriageway width eases over this many metres (a smoothstep), not in one step. */
+const WIDTH_TAPER = 24
 
+/**
+ * Stretches where the road holds one height, eased into the profile over `ramp` m either side (or [before, after]):
+ *  - Times Square: the TimesSquare model's floor plate carries its own street over s 2096-2166, at 4.844
+ *    (landmarks.js stands the model 3 cm under this level), so the plate's street is the road surface there
+ *    (the land + 3 cm) and meets the road at one height at both ends; the climb to it starts past the
+ *    Times Square loop's first mouth (s 2070-2082), so that junction keeps the profile's gentle grade;
+ *  - the Capitol's plaza (the capitol-loop spur's disc, ground.js): from 4 m before its rim to the end, at the
+ *    height the profile has at the rim, so the road and the plaza's ring meet at one height.
+ */
+const LEVELS = [{ s0: 2095, s1: 2168, y: 4.814, ramp: [13, 20] }]
+const PLAZA_LEVEL = { spur: 'capitol-loop', before: 4, ramp: 24 }
 const smoothstep = (a, b, x) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
   return t * t * (3 - 2 * t)
@@ -182,6 +196,24 @@ function buildRoute(layout, seed) {
     raw[i] = s <= a[0] ? a[1] : s >= b[0] ? b[1] : a[1] + ((b[1] - a[1]) * (s - a[0])) / (b[0] - a[0])
   }
   const ys = new Float32Array(smooth(raw, SMOOTH_RADIUS / STEP, 2))
+  const levels = [...LEVELS]
+  const loop = (layout.spurs || []).find(spur => spur.id === PLAZA_LEVEL.spur && spur.points && spur.points.length)
+  if (loop) {
+    // the disc's radius as ground.js draws it: the loop's circle, half its width, and a 1.5 m walk
+    const cx = loop.points.reduce((a, q) => a + q[0], 0) / loop.points.length
+    const cz = loop.points.reduce((a, q) => a + q[1], 0) / loop.points.length
+    const rim = length - (Math.hypot(loop.points[0][0] - cx, loop.points[0][1] - cz) + loop.width / 2 + 1.5)
+    const i = Math.min(count - 2, Math.floor(rim / STEP))
+    const y = ys[i] + (ys[i + 1] - ys[i]) * (rim / STEP - i)
+    levels.push({ s0: rim - PLAZA_LEVEL.before, s1: length + PLAZA_LEVEL.ramp, y, ramp: PLAZA_LEVEL.ramp })
+  }
+  for (const { s0, s1, y, ramp } of levels) {
+    const [r0, r1] = Array.isArray(ramp) ? ramp : [ramp, ramp]
+    for (let i = Math.max(0, Math.floor((s0 - r0) / STEP)); i < count && i * STEP <= s1 + r1; i++) {
+      const s = i * STEP
+      ys[i] += (y - ys[i]) * smoothstep(s0 - r0, s0, s) * (1 - smoothstep(s1, s1 + r1, s))
+    }
+  }
 
   return finish({ layout, seed, length, count, xs, zs, ys, headings, banks, knotS, toS })
 }
@@ -232,8 +264,22 @@ function finish({ layout, seed, length, count, xs, zs, ys, headings, banks, knot
   }
   const heightAt = s => lerpAt(ys, s)
   const bankAt = s => lerpAt(banks, s)
+  // Each change in the width table eases over WIDTH_TAPER metres centred on it, so the kerbs, footpaths
+  // and lines of every reader run in a taper instead of a 0.75 m jog. A change at a tunnel's mouth
+  // tapers outside it: the bore keeps one width. The table's changes must stand at least WIDTH_TAPER
+  // apart (the closest stand 154 m apart): two overlapping tapers would jump where the first ends.
+  const widthTapers = []
+  for (let i = 0; i < widths.length - 1; i++) {
+    const at = widths[i].to
+    const portal = (layout.tunnels || []).find(t => Math.abs(t.from - at) < 1 || Math.abs(t.to - at) < 1)
+    const a = !portal ? at - WIDTH_TAPER / 2 : Math.abs(portal.from - at) < 1 ? at - WIDTH_TAPER : at
+    widthTapers.push({ at, a, b: a + WIDTH_TAPER, from: widths[i].width, to: widths[i + 1].width })
+  }
   function widthAt(s) {
-    for (const w of widths) if (s < w.to) return w.width
+    for (const t of widthTapers) {
+      if (s < t.a) return t.from
+      if (s < t.b) return t.from + (t.to - t.from) * smoothstep(t.a, t.b, s)
+    }
     return widths[widths.length - 1].width
   }
   const gradeAt = s => (heightAt(Math.min(length, s + 2)) - heightAt(Math.max(0, s - 2))) / 4
@@ -420,7 +466,7 @@ function finish({ layout, seed, length, count, xs, zs, ys, headings, banks, knot
 
   return {
     length, step: STEP, count, xs, zs, ys, headings, banks, knots, toS,
-    sample, poseAt, pointAt, heightAt, headingAt, bankAt, widthAt, gradeAt,
+    sample, poseAt, pointAt, heightAt, headingAt, bankAt, widthAt, widthTapers, gradeAt,
     nearest, sAt, offsetAt, sEff, segmentAt, segmentIndexAt, districts,
     weights, fogExtra, vegBands, trafficSide, laneOffset, water, onBridge, inTunnel,
   }

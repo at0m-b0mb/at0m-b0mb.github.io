@@ -5,6 +5,9 @@
  * block they replace: ctx.systems.blockout.hide('taj-tomb') (one piece),
  * hide('taj') (every piece of a site), hide('rowhouses-left') (a building row),
  * hide('crossing') (the bridge's deck and piers), hide('cut') (the tunnel).
+ * A site's lawn goes by itself once every other block of its site is hidden.
+ * Row blocks keep clear of the side roads as built, footpaths and 3 m more;
+ * a side bridge gets its decks only where its side road is built.
  *
  * Stopgap ground: while the terrain is still the old placeholder test island
  * (ctx.terrain without `corridor: true`) or there is no terrain at all, this
@@ -45,6 +48,8 @@ const COLORS = {
   pier: '#e0d6c4',
   ridge: '#d8c9a8',
 }
+/** Wet sand on a sandbar's rim, where it meets the water. */
+const SAND_WET = '#b39b74'
 /** Every block reaches this far below its base, so none floats on a slope. */
 const SKIRT = 3
 const LABEL_RANGE = { site: 320, attraction: 480, building: 160, stone: 60 }
@@ -52,14 +57,92 @@ const LABEL_RANGE = { site: 320, attraction: 480, building: 160, stone: 60 }
 /** Deterministic 0..1 from a label. */
 const unit = label => hashSeed(20261, label) / 4294967296
 
+/** A side road's footpath reaches this far past its kerb line (roadmesh.js draws it 1.5 m wide). */
+const SPUR_FOOTPATH = 1.5
+/** And no row block comes nearer than this to the footpath's outer edge. */
+const SPUR_CLEAR = 3
+
+/**
+ * The side roads as the blocks must keep clear of them: the drawn lines (ground.js) where there are any,
+ * else the plan's points, sampled every 0.25 m. A line runs on to the main road's centre, so only its own
+ * part beyond the main carriageway counts (a block across the road is no nearer the side road).
+ */
+function spurClearance(layout, road, spurLines) {
+  const plan = spur => {
+    // a loop of many points closes on itself, as ground.js draws it
+    const points = spur.id.endsWith('loop') && spur.points.length > 8 ? [...spur.points, spur.points[0]] : spur.points
+    return { xs: points.map(p => p[0]), zs: points.map(p => p[1]), half: (spur.width || 5) / 2 }
+  }
+  const lines = spurLines
+    ? spurLines.filter(line => line.disc || (line.xs && line.zs)).map(line => (line.disc ? { disc: line.disc } : { xs: line.xs, zs: line.zs, half: line.half }))
+    : layout.spurs.filter(spur => spur.points).map(plan)
+  const near = {}
+  const out = []
+  for (const line of lines) {
+    if (line.disc) {
+      out.push({ disc: line.disc, need: SPUR_CLEAR })
+      continue
+    }
+    const points = []
+    const { xs, zs } = line
+    for (let i = 0; i < xs.length; i++) {
+      const n = i < xs.length - 1 ? Math.max(1, Math.ceil(Math.hypot(xs[i + 1] - xs[i], zs[i + 1] - zs[i]) / 0.25)) : 1
+      for (let k = 0; k < n; k++) {
+        const x = i < xs.length - 1 ? xs[i] + ((xs[i + 1] - xs[i]) * k) / n : xs[i]
+        const z = i < xs.length - 1 ? zs[i] + ((zs[i + 1] - zs[i]) * k) / n : zs[i]
+        road.nearest(x, z, near)
+        if (near.distance > road.widthAt(near.s) / 2) points.push(x, z)
+      }
+    }
+    if (!points.length) continue
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity
+    for (let i = 0; i < points.length; i += 2) {
+      x0 = Math.min(x0, points[i]); x1 = Math.max(x1, points[i]); z0 = Math.min(z0, points[i + 1]); z1 = Math.max(z1, points[i + 1])
+    }
+    out.push({ points, need: line.half + SPUR_FOOTPATH + SPUR_CLEAR, x0, z0, x1, z1 })
+  }
+  /** True when a block's footprint (centre, facing, width along its x, depth along its z) comes within reach of a side road. */
+  return function crowds(x, z, facing, w, d) {
+    const c = Math.cos(facing)
+    const s = Math.sin(facing)
+    const reach = Math.hypot(w, d) / 2
+    for (const line of out) {
+      if (line.disc) {
+        // the Capitol's round plaza: its paved edge plus the clearance
+        if (Math.hypot(x - line.disc.cx, z - line.disc.cz) < line.disc.r + line.need + reach) {
+          const u = (line.disc.cx - x) * c - (line.disc.cz - z) * s
+          const v = (line.disc.cx - x) * s + (line.disc.cz - z) * c
+          if (Math.hypot(Math.max(Math.abs(u) - w / 2, 0), Math.max(Math.abs(v) - d / 2, 0)) < line.disc.r + line.need) return true
+        }
+        continue
+      }
+      const m = reach + line.need
+      if (x < line.x0 - m || x > line.x1 + m || z < line.z0 - m || z > line.z1 + m) continue
+      const { points, need } = line
+      for (let i = 0; i < points.length; i += 2) {
+        const dx = points[i] - x
+        const dz = points[i + 1] - z
+        if (Math.abs(dx) > m || Math.abs(dz) > m) continue
+        const u = dx * c - dz * s
+        const v = dx * s + dz * c
+        if (Math.hypot(Math.max(Math.abs(u) - w / 2, 0), Math.max(Math.abs(v) - d / 2, 0)) < need) return true
+      }
+    }
+    return false
+  }
+}
+
 /**
  * Turn the plan into a flat list of blocks.
+ * @param {object[]|null} spurLines the side roads as built (ground.js), or null where none are
  * @returns {{ blocks: object[], labels: object[] }}
  */
-function expand(layout, road, groundAt) {
+function expand(layout, road, groundAt, spurLines) {
   const blocks = []
   const labels = []
   const exclusions = []
+  const built = new Set((spurLines || []).map(line => line.id))
+  const crowds = spurClearance(layout, road, spurLines)
 
   function add(block) {
     blocks.push(block)
@@ -132,6 +215,9 @@ function expand(layout, road, groundAt) {
       k++
       if (road.water(pose.x, pose.z)) continue
       if (exclusions.some(e => Math.hypot(e.x - pose.x, e.z - pose.z) < e.r + Math.max(width, row.depth) * 0.45)) continue
+      // The whole side road keeps its footpaths and 3 m clear, not only its points (a 27 m block stood in
+      // the Times Square loop's south mouth, between two of its points).
+      if (crowds(pose.x, pose.z, facing, width, row.depth)) continue
       // On the inside of a bend a block could reach the road: test its corners.
       const half = road.widthAt(s) / 2 + 1
       let clash = false
@@ -152,7 +238,9 @@ function expand(layout, road, groundAt) {
   // The bridge: deck modules and piers; the tunnel's ridge with its bore.
   for (const bridge of layout.bridges) {
     if (bridge.from === undefined) {
-      // A side bridge on its own points (the Taj spur): one deck block per leg.
+      // A side bridge on its own points (the Taj spur): one deck block per leg, and only where its side road
+      // is built; with no road on either bank its decks were slabs floating over the river to the lawn.
+      if (!built.has(bridge.id)) continue
       for (let i = 1; i < bridge.points.length; i++) {
         const [ax, az] = bridge.points[i - 1]
         const [bx, bz] = bridge.points[i]
@@ -362,6 +450,65 @@ function buildWater(ctx, layout) {
   return group
 }
 
+// ------------------------------------------------------------------ sand
+
+/**
+ * A sandbar as a low mound (F070: it was a sharp-cornered box on the sea): a rounded-rectangle footprint
+ * (superellipse, power 4) of w by d, a flat top at h with a slight crown, a soft rim falling over 1.5 m to below
+ * the water, then a short wall down to -skirt; dry sand on top, darker wet sand on the rim. Local frame, y up.
+ */
+function sandMound(w, d, h, skirt, dry, wet) {
+  const a = w / 2
+  const b = d / 2
+  const SEG = 72
+  const RIM = 1.5
+  const BELOW = -0.45
+  // rings by inset from the waterline edge (negative: the wall's foot, a little outside)
+  const insets = [-0.3, 0, 0.2, 0.45, 0.75, 1.1, 1.5, 2.4, 3.6, b - 0.5]
+  const smooth = (e0, e1, x) => {
+    const k = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)))
+    return k * k * (3 - 2 * k)
+  }
+  const height = inset => (inset < 0 ? -skirt : BELOW + (h - BELOW) * smooth(0, RIM, inset) + 0.12 * smooth(RIM, b - 0.5, inset))
+  const pos = []
+  const col = []
+  const c = new THREE.Color()
+  const push = (x, y, z, inset) => {
+    pos.push(x, y, z)
+    c.copy(dry).lerp(wet, 1 - smooth(0.7, 1.9, inset))
+    col.push(c.r, c.g, c.b)
+  }
+  for (const inset of insets) {
+    const ra = a - Math.max(0, inset) + Math.min(0, inset)
+    const rb = b - Math.max(0, inset) + Math.min(0, inset)
+    for (let i = 0; i < SEG; i++) {
+      const t = (i / SEG) * Math.PI * 2
+      const ct = Math.cos(t)
+      const st = Math.sin(t)
+      push(ra * Math.sign(ct) * Math.pow(Math.abs(ct), 0.5), height(inset), rb * Math.sign(st) * Math.pow(Math.abs(st), 0.5), inset)
+    }
+  }
+  const centre = pos.length / 3
+  push(0, height(b), 0, b)
+  const index = []
+  for (let r = 0; r < insets.length - 1; r++) {
+    for (let i = 0; i < SEG; i++) {
+      const p = r * SEG + i
+      const q = r * SEG + ((i + 1) % SEG)
+      // outer ring to inner ring, wound so the faces point up and out
+      index.push(p, p + SEG, q, q, p + SEG, q + SEG)
+    }
+  }
+  const last = (insets.length - 1) * SEG
+  for (let i = 0; i < SEG; i++) index.push(last + i, centre, last + ((i + 1) % SEG))
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
+  geometry.setIndex(index)
+  geometry.computeVertexNormals()
+  return geometry
+}
+
 // ------------------------------------------------------------------ system
 
 /**
@@ -431,8 +578,9 @@ export async function create(ctx) {
   }
   const groundAt = (x, z) => groundHeight(ctx, x, z)
 
-  // ---- the blocks
-  const { blocks, labels } = expand(layout, road, groundAt)
+  // ---- the blocks (the side roads as built: the corridor terrain's ground; the stopgap ground builds none)
+  const spurLines = !fallback && ctx.terrain.ground && ctx.terrain.ground.spurs ? ctx.terrain.ground.spurs : null
+  const { blocks, labels } = expand(layout, road, groundAt, spurLines)
   const boxes = []
   const meshes = []
   const tintFor = block =>
@@ -484,7 +632,18 @@ export async function create(ctx) {
   for (const block of blocks) {
     const skirt = block.skirt ?? SKIRT
     const entry = { block, boxes: [], mesh: null, colliders: [], hidden: false }
-    if (round.has(block.shape)) {
+    if (block.shape === 'sand') {
+      const geometry = sandMound(block.w, block.d, block.h, skirt, new THREE.Color(COLORS.sand), new THREE.Color(SAND_WET))
+      const mesh = new THREE.Mesh(geometry, ctx.materials.get('Matte'))
+      mesh.position.set(block.x, block.y, block.z)
+      mesh.rotation.y = block.facing
+      mesh.receiveShadow = true
+      mesh.name = `blockout-${block.id}`
+      root.add(mesh)
+      meshes.push(mesh)
+      owned.geometries.push(geometry)
+      entry.mesh = mesh
+    } else if (round.has(block.shape)) {
       const r = Math.max(block.w, block.d) / 2
       const geometry =
         block.shape === 'mound'
@@ -541,6 +700,12 @@ export async function create(ctx) {
   function addColliders(entry) {
     const block = entry.block
     if (!block.collide) return
+    if (entry.mesh && block.shape === 'sand') {
+      // the mound's own triangles, so the car follows the rim down to the water (a box stood over the sea)
+      entry.mesh.updateWorldMatrix(true, false)
+      entry.colliders.push(ctx.physics.addStatic(ctx.physics.colliders.trimesh(entry.mesh).setFriction(1)))
+      return
+    }
     if (entry.mesh) {
       const r = Math.max(block.w, block.d) / 2
       const half = (block.h + SKIRT) / 2
@@ -641,10 +806,39 @@ export async function create(ctx) {
     if (hidden) hiddenIds.add(id)
     else hiddenIds.delete(id)
     let changed = 0
-    for (const entry of list) changed += setHidden(entry, hidden)
+    for (const entry of list) {
+      changed += setHidden(entry, hidden)
+      // hidden or shown by its own id: the lawn rule below leaves it alone from now on
+      if (entry.block.id === id) entry.own = true
+    }
     // A label that belongs to the whole group goes with it.
     for (const item of labelItems) if (item.group === id || item.id === id) item.hidden = hidden
+    lawns(list)
     return changed
+  }
+  /**
+   * A site's lawn block stands in for its grounds only while the site is blocks: once every other block
+   * of the site is hidden (its models stand), the land's own grass is the lawn, and the block comes back
+   * with them. (The campus quad's slab floated up to 0.7 m over the quad and covered the quad road.)
+   */
+  function lawns(list) {
+    for (const group of new Set(list.map(entry => entry.block.group))) {
+      const all = byId.get(group) || []
+      const others = all.filter(entry => entry.block.shape !== 'lawn')
+      const stands = others.length > 0 && others.every(entry => entry.hidden)
+      for (const entry of all) {
+        if (entry.block.shape !== 'lawn' || entry.own) continue
+        if (stands && !entry.hidden) {
+          setHidden(entry, true)
+          entry.byGrounds = true
+          hiddenIds.add(entry.block.id)
+        } else if (!stands && entry.byGrounds) {
+          setHidden(entry, false)
+          entry.byGrounds = false
+          hiddenIds.delete(entry.block.id)
+        }
+      }
+    }
   }
 
   const pieces = new Map()

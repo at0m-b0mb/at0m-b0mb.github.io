@@ -31,6 +31,15 @@
  *   scatter.plan.add(record)           { model, x, z, y?, yaw, scale?|sx,sy,sz, tint?, rank?, mirror?, owner, group?, sink? }
  *   scatter.excl                       exclusion grid: circle(), obb(), hit(x, z, r)
  *   scatter.tick(dt)                   LOD, visibility and density; idempotent per frame
+ *
+ * Fades (2026-12-20): a level swap while the camera moves, and a model reaching
+ * or leaving its cull, cross-fade with a screen-door dither instead of
+ * switching in one frame. The instance's own ids show the new level fading in
+ * and, for the fade's FADE seconds (materials.fadeSeconds), a ghost instance per
+ * part shows the old level fading out; the instance colour's alpha carries the
+ * fade to the shader (core/materials.js). A ghost follows every setMatrixAt of
+ * its instance (motion-life moves people and animals). Spawns, quality changes,
+ * teleports and the camera standing inside a model stay instant.
  */
 import * as THREE from 'three'
 import { createRng, hashSeed } from '../config.js'
@@ -48,6 +57,14 @@ const CHUNK = 128
 const NAMED_ONLY = new Set(['nature', 'nature-2', 'people', 'people-2', 'people-3', 'fauna'])
 const UPDATE_MOVE = 4
 const UPDATE_EVERY = 0.4
+/** A fade starts up to this many seconds late (fixed per instance), so the swaps of one refresh spread over frames. */
+const FADE_JITTER = 0.15
+/** The fade clock moves at most this much per frame, so a fade spans at least ~15 frames however slow the frames are. */
+const FADE_MAX_STEP = 1 / 30
+/** A camera jump longer than this between two refreshes (a teleport) swaps at once instead of fading. */
+const FADE_JUMP = 60
+/** Instance slots each batch keeps free beyond the ghosts of a fade; with fewer the swap is instant. */
+const GHOST_RESERVE = 256
 /** The camera never looks out from inside a scattered model: one it stands in (box grown by this, metres) is hidden. */
 const NEAR_MARGIN = 0.8
 /** Only models within this distance of the camera (metres, each axis) are tested; the largest is well inside it. */
@@ -57,7 +74,8 @@ const _m = new THREE.Matrix4()
 const _q = new THREE.Quaternion()
 const _p = new THREE.Vector3()
 const _s = new THREE.Vector3()
-const _c = new THREE.Color()
+const _v4 = new THREE.Vector4()
+const _gm = new THREE.Matrix4()
 const _up = new THREE.Vector3(0, 1, 0)
 
 // ------------------------------------------------------------ exclusion grid
@@ -709,6 +727,9 @@ function createScatter(ctx) {
       mesh.receiveShadow = material !== 'Glow'
       mesh.name = `scatter-${material}${shadow === '1' ? '' : '-flat'}`
       if (material === 'Foliage' || material === 'Cloth') mesh.customDepthMaterial = ctx.materials.depth(material)
+      // the casters' shadows fade with them (three's own depth material has no fade)
+      else if (material === 'Matte' && mesh.castShadow) mesh.customDepthMaterial = ctx.materials.depth('Matte')
+      followGhosts(mesh)
       root.add(mesh)
       batches.set(k, mesh)
     }
@@ -781,12 +802,14 @@ function createScatter(ctx) {
     _p.set(record.x, y - (record.sink ?? 0.05), record.z)
     _s.set(sx, sy, sz)
     _m.compose(_p, _q, _s)
-    const inst = { model, record, chunk, ids: [], lod: -2, shown: true, x: record.x, z: record.z, y, handles: [], rank: record.rank ?? 1 }
+    const inst = { model, record, chunk, ids: [], lod: -2, shown: true, x: record.x, z: record.z, y, handles: [], rank: record.rank ?? 1, fade: null, faded: false, jitter: fract(Math.sin(record.x * 12.9898 + record.z * 78.233) * 43758.5453) }
     model.parts.forEach((part, k) => {
       const mesh = part.mesh
       const id = mesh.addInstance(model.partIds[k][0])
       mesh.setMatrixAt(id, _m)
-      if (record.tint) mesh.setColorAt(id, _c.setRGB(record.tint[0], record.tint[1], record.tint[2]))
+      // every instance has a colour: its alpha is the fade (1 drawn), and a reused id keeps the last one's
+      if (record.tint) mesh.setColorAt(id, _v4.set(record.tint[0], record.tint[1], record.tint[2], 1))
+      else mesh.setColorAt(id, _v4.set(1, 1, 1, 1))
       inst.ids.push(id)
       stats.parts++
     })
@@ -823,6 +846,7 @@ function createScatter(ctx) {
   }
 
   function despawn(inst) {
+    if (inst.fade) endFade(inst)
     inst.model.parts.forEach((part, k) => part.mesh.deleteInstance(inst.ids[k]))
     for (const handle of inst.handles) {
       ctx.physics.remove(handle)
@@ -863,11 +887,13 @@ function createScatter(ctx) {
   let drawDistance = 600
   let lodScale = 1
   const eye = new THREE.Vector3()
-
-  function setShown(inst, shown) {
-    inst.model.parts.forEach((part, k) => part.mesh.setVisibleAt(inst.ids[k], shown))
-    inst.shown = shown
-  }
+  /** Instances with a fade under way. */
+  const fading = new Set()
+  const fadeSeconds = ctx.materials.fadeSeconds || 0.5
+  const fadeUniform = ctx.materials.uniforms.uFadeClock || { value: 0 }
+  // starts well above a fade's length: a fade carried over is dated back up to one fade, and a stamp must stay >= 2
+  let fadeClock = Math.max(fadeUniform.value, 10)
+  fadeUniform.value = fadeClock
 
   function settings() {
     const s = ctx.quality.settings
@@ -876,7 +902,11 @@ function createScatter(ctx) {
     lodScale = s.lodScale
   }
 
-  function place(inst) {
+  /**
+   * Choose an instance's level (0, 1, 2, or -1 hidden) and show it: with a fade
+   * when `fade` is set and the instance was placed before, otherwise at once.
+   */
+  function place(inst, fade = false) {
     const model = inst.model
     const dx = inst.x - eye.x
     const dz = inst.z - eye.z
@@ -892,21 +922,37 @@ function createScatter(ctx) {
     }
     if (inst.nearHidden) want = -1
     if (want === inst.lod) return
+    const from = inst.lod
     inst.lod = want
-    if (want < 0) {
-      if (inst.shown) setShown(inst, false)
-      return
-    }
-    let any = false
+    if (fade && from >= -1 && !inst.nearHidden && startFade(inst, from, want)) return
+    show(inst, want)
+  }
+
+  /** The geometry id of part k at a level, or -1 where the part is not drawn. */
+  function levelGeometry(model, k, level) {
+    if (level < 0) return -1
+    const ids = model.partIds[k]
+    if (level === 0) return ids[0]
     const hasLod1 = Boolean(model.lods[0])
-    const hasLod2 = Boolean(model.lods[1])
+    if (level === 1) return hasLod1 ? ids[1] : ids[0]
+    if (model.lods[1]) return ids[2]
+    return hasLod1 && ids[1] !== -1 ? ids[1] : ids[0]
+  }
+
+  /** Write the fade (the colour's alpha) of one instance id. */
+  function setFade(mesh, id, alpha) {
+    mesh.getColorAt(id, _v4)
+    _v4.w = alpha
+    mesh.setColorAt(id, _v4)
+  }
+
+  /** Show a level at once (any fade under way ends first). */
+  function show(inst, level) {
+    if (inst.fade) endFade(inst)
+    const model = inst.model
+    let any = false
     model.parts.forEach((part, k) => {
-      const ids = model.partIds[k]
-      let g
-      if (want === 0) g = ids[0]
-      else if (want === 1) g = hasLod1 ? ids[1] : ids[0]
-      else if (hasLod2) g = ids[2]
-      else g = hasLod1 && ids[1] !== -1 ? ids[1] : ids[0]
+      const g = levelGeometry(model, k, level)
       if (g === -1) {
         part.mesh.setVisibleAt(inst.ids[k], false)
       } else {
@@ -914,13 +960,104 @@ function createScatter(ctx) {
         part.mesh.setVisibleAt(inst.ids[k], true)
         any = true
       }
+      if (inst.faded) setFade(part.mesh, inst.ids[k], 1)
     })
+    inst.faded = false
     inst.shown = any
   }
 
-  function refresh() {
+  /**
+   * Cross-fade from level `from` to `to` (-1: nothing). Each part whose geometry
+   * changes gets a ghost showing the old one fading out while the instance's own
+   * id shows the new one fading in. A fade under way carries its progress over,
+   * so a turn back mid-fade does not jump. False when a batch has no room.
+   */
+  function startFade(inst, from, to) {
+    const model = inst.model
+    const parts = model.parts
+    let carried = 1
+    if (inst.fade) {
+      carried = Math.min(1, Math.max(0, (fadeClock - inst.fade.start) / fadeSeconds))
+      endFade(inst)
+    }
+    const changes = []
+    for (let k = 0; k < parts.length; k++) {
+      const a = levelGeometry(model, k, from)
+      const b = levelGeometry(model, k, to)
+      if (a !== b) changes.push([k, a, b])
+    }
+    if (!changes.length) return false
+    for (const [k, a] of changes) {
+      if (a === -1) continue
+      const mesh = parts[k].mesh
+      if (mesh.maxInstanceCount - mesh.instanceCount < GHOST_RESERVE + changes.length) return false
+    }
+    // a fresh fade starts a little late (fixed per instance); a carried one is set so its shares stay where they were
+    const start = carried < 1 ? fadeClock - (1 - carried) * fadeSeconds : fadeClock + FADE_JITTER * inst.jitter
+    const ghosts = parts.map(() => -1)
+    let any = false
+    for (let k = 0; k < parts.length; k++) {
+      const mesh = parts[k].mesh
+      const id = inst.ids[k]
+      const change = changes.find(c => c[0] === k)
+      if (!change) {
+        // unchanged part: drawn as it is, whole
+        if (inst.faded) setFade(mesh, id, 1)
+        if (mesh.getVisibleAt(id)) any = true
+        continue
+      }
+      const [, a, b] = change
+      if (a !== -1) {
+        const ghost = mesh.addInstance(a)
+        mesh.getMatrixAt(id, _gm)
+        mesh.setMatrixAt(ghost, _gm)
+        mesh.getColorAt(id, _v4)
+        _v4.w = -(2 + start)
+        mesh.setColorAt(ghost, _v4)
+        mesh.ghosts.set(id, ghost)
+        ghosts[k] = ghost
+        any = true
+      }
+      if (b !== -1) {
+        mesh.setGeometryIdAt(id, b)
+        mesh.setVisibleAt(id, true)
+        setFade(mesh, id, 2 + start)
+        any = true
+      } else {
+        mesh.setVisibleAt(id, false)
+      }
+    }
+    inst.faded = true
+    inst.fade = { start, end: start + fadeSeconds, ghosts }
+    inst.shown = any
+    fading.add(inst)
+    return true
+  }
+
+  /** End a fade: its ghosts go (the instance's own ids already show the new level). */
+  function endFade(inst) {
+    const fade = inst.fade
+    inst.model.parts.forEach((part, k) => {
+      const ghost = fade.ghosts[k]
+      if (ghost === -1) return
+      part.mesh.deleteInstance(ghost)
+      part.mesh.ghosts.delete(inst.ids[k])
+    })
+    inst.fade = null
+    fading.delete(inst)
+    if (inst.lod < 0) inst.shown = false
+  }
+
+  /** Advance the fade clock and retire the fades that are over. */
+  function advanceFades(dt) {
+    fadeClock += Math.min(Math.max(dt, 0), FADE_MAX_STEP)
+    fadeUniform.value = fadeClock
+    for (const inst of fading) if (fadeClock >= inst.fade.end) endFade(inst)
+  }
+
+  function refresh(fade = false) {
     settings()
-    for (const inst of live) place(inst)
+    for (const inst of live) place(inst, fade)
   }
 
   let lastTick = -1
@@ -929,15 +1066,18 @@ function createScatter(ctx) {
     const now = performance.now()
     if (now - lastTick < 4) return
     lastTick = now
+    advanceFades(dt)
     ctx.renderer.camera.getWorldPosition(eye)
     hideAroundEye()
     since += dt
     if (since < UPDATE_EVERY) return
-    if (Math.hypot(eye.x - lastX, eye.z - lastZ) < UPDATE_MOVE && since < UPDATE_EVERY * 5) return
+    const moved = Math.hypot(eye.x - lastX, eye.z - lastZ)
+    if (moved < UPDATE_MOVE && since < UPDATE_EVERY * 5) return
     since = 0
     lastX = eye.x
     lastZ = eye.z
-    refresh()
+    // fade the swaps of an ordinary move; a teleport (or the first refresh) swaps at once
+    refresh(moved < FADE_JUMP)
   }
 
   /** Instances hidden because the camera stands inside them. */
@@ -1004,6 +1144,8 @@ function createScatter(ctx) {
   })
   const offUnload = ctx.events.on('chunk:unload', ({ key }) => unloadChunk(key))
   const offQuality = ctx.events.on('quality:change', () => forceRefresh())
+  // the pause menu holds the world still while it is drawn: end the fades so no stipple waits behind it
+  const offPause = ctx.events.on('pause', ({ paused } = {}) => { if (paused) for (const inst of [...fading]) show(inst, inst.lod) })
 
   /** Triangles drawn by the scatter now (before the shadow pass doubles the casters), by owner. */
   function drawn() {
@@ -1028,6 +1170,7 @@ function createScatter(ctx) {
     offLoad()
     offUnload()
     offQuality()
+    offPause()
     if (offPack) offPack()
     for (const inst of [...live]) despawn(inst)
     for (const mesh of batches.values()) {
@@ -1043,7 +1186,7 @@ function createScatter(ctx) {
     excl,
     models,
     batches,
-    stats: () => ({ ...stats, drawn: drawn(), chunksLoaded: loaded(), chunksPlanned: chunks.size, batches: batches.size, density, drawDistance }),
+    stats: () => ({ ...stats, drawn: drawn(), chunksLoaded: loaded(), chunksPlanned: chunks.size, batches: batches.size, density, drawDistance, fading: fading.size }),
     prepare,
     build,
     generate,
@@ -1079,6 +1222,25 @@ function firstPacks(ctx) {
   return w < 0.5 ? ['india'] : ['usa']
 }
 
+/**
+ * A batch's ghosts (instance id -> ghost id while a fade draws both levels) follow
+ * every matrix written to their instance, so a moving figure does not leave its old
+ * level behind.
+ */
+function followGhosts(mesh) {
+  const ghosts = new Map()
+  const setMatrixAt = mesh.setMatrixAt
+  mesh.ghosts = ghosts
+  mesh.setMatrixAt = function (id, matrix) {
+    setMatrixAt.call(this, id, matrix)
+    const ghost = ghosts.get(id)
+    if (ghost !== undefined) setMatrixAt.call(this, ghost, matrix)
+    return this
+  }
+}
+
+const fract = v => v - Math.floor(v)
+
 /** Instance capacity of each material's batch (houses use 4 to 5 materials, so Matte is the largest). */
 const INSTANCES = { Matte: 14000, Foliage: 7000, Cloth: 1500, Glass: 2500, Glow: 2500, Gold: 600 }
 
@@ -1107,16 +1269,36 @@ export function reserveSites(ctx, scatter) {
     scatter.excl.circle(site.arrive.x, site.arrive.z, 4.5, 'site')
   }
   // the whole spur, not only its control points (houses stood across the mouth of the India Gate avenue)
+  // (only along the line as drawn: ground.js cuts each line at the main carriageway, and the monument loop's
+  // crescent across the road is gone, so its ground is free again)
+  const ground = ctx.terrain && ctx.terrain.ground
   for (const spur of layout.spurs) {
     const pts = spur.points || []
     const r = (spur.width || 5) / 2 + 3
+    const line = ground && ground.spurs ? ground.spurs.find(entry => entry.id === spur.id && !entry.disc) : null
+    const off = (x, z) => {
+      let best = Infinity
+      for (let i = 0; i < line.xs.length - 1; i++) {
+        const ax = line.xs[i]
+        const az = line.zs[i]
+        const dx = line.xs[i + 1] - ax
+        const dz = line.zs[i + 1] - az
+        const u = Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)))
+        best = Math.min(best, Math.hypot(ax + dx * u - x, az + dz * u - z))
+      }
+      return best
+    }
+    const circle = (x, z) => {
+      if (line && off(x, z) > r) return
+      scatter.excl.circle(x, z, r, 'spur')
+    }
     for (let i = 0; i < pts.length; i++) {
-      scatter.excl.circle(pts[i][0], pts[i][1], r, 'spur')
+      circle(pts[i][0], pts[i][1])
       if (i === 0) continue
       const [ax, az] = pts[i - 1]
       const [bx, bz] = pts[i]
       const n = Math.ceil(Math.hypot(bx - ax, bz - az) / 3)
-      for (let k = 1; k < n; k++) scatter.excl.circle(ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n, r, 'spur')
+      for (let k = 1; k < n; k++) circle(ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n)
     }
   }
 }

@@ -233,6 +233,12 @@ export async function create(ctx) {
     return { body, wheels: placeholderWheels, geometries: [shell.geometry, cabin.geometry, roof.geometry, stripe.geometry, lampGeometry, tyreGeometry, hubGeometry] }
   }
 
+  /** The grey box is only a stand-in: once a real car has taken its place, its geometry goes too. */
+  function disposePlaceholder() {
+    for (const geometry of placeholder.geometries) geometry.dispose()
+    placeholder.geometries.length = 0
+  }
+
   // ---------------------------------------------------------------- physics
 
   function groundAt(x, z) {
@@ -503,6 +509,9 @@ export async function create(ctx) {
   function setVisual(model, { wheels: wheelObjects, followers: followerList = [] } = {}) {
     bodyPivot.clear()
     bodyPivot.add(model)
+    // The last model's followers (its steering knuckles) were moved onto the vehicle itself, so clearing the
+    // body pivot does not take them away: without this they stay behind, frozen where that car's wheels were.
+    for (const follower of followers) object.remove(follower.object)
     followers.length = 0
     if (!wheelObjects) return
     if (wheelObjects.length !== 4) throw new Error('vehicle.setVisual: expected four wheel nodes (FL, FR, RL, RR)')
@@ -555,6 +564,7 @@ export async function create(ctx) {
     api.rig = next
     setVisual(next.root, { wheels: next.wheels, followers: next.knuckles.map((node, i) => ({ object: node, wheel: i })) })
     if (previous) previous.dispose()
+    else disposePlaceholder()
 
     // Handling comes from the pack's own root properties, with the catalogue allowed the last word.
     Object.assign(tuning, tuningFromExtras(next.extras), spec.tuning || {})

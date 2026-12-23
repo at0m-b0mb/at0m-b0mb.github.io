@@ -11,8 +11,19 @@
  *   fragmentPars    after  #include <common>               (declarations)
  *   fragmentLight   after  #include <lights_fragment_end>  (reshape `reflectedLight`: the place for a stylised ramp)
  *   fragmentColor   before #include <opaque_fragment>      (last word on `outgoingLight`)
+ *   fragmentDiscard after  #include <clipping_planes_fragment> (top of main: drop a fragment early)
  *
  * A slot whose anchor a shader lacks (lighting slots on a depth material) is skipped.
+ *
+ * Fade (patch option `fade`): the scatter's BatchedMeshes cross-fade a model's
+ * detail levels, and fade it in and out at its cull, with a screen-door dither.
+ * The instance colour's alpha holds the fade: 1 drawn as usual, 2 + t a fade in
+ * that began at t seconds of uniforms.uFadeClock, -(2 + t) a fade out. The two
+ * levels of a swap use complementary halves of one per-pixel threshold pattern
+ * (FADE_CHUNKS), so every pixel shows exactly one of them. The code goes only
+ * into the programs of batched meshes with instance colours (three's
+ * batchingColor), so no other mesh of the shared materials compiles a discard;
+ * their depth materials carry it too, so a fading model's shadow fades with it.
  *
  * Wind weight: kit meshes carry a per-vertex float `_wind` (0 rigid, 1 free
  * tip), which is the default. Geometry without it stays still unless patch()
@@ -32,7 +43,11 @@ const SLOTS = Object.freeze({
   fragmentPars: { stage: 'fragmentShader', anchor: '#include <common>', before: false },
   fragmentLight: { stage: 'fragmentShader', anchor: '#include <lights_fragment_end>', before: false },
   fragmentColor: { stage: 'fragmentShader', anchor: '#include <opaque_fragment>', before: true },
+  fragmentDiscard: { stage: 'fragmentShader', anchor: '#include <clipping_planes_fragment>', before: false },
 })
+
+/** Seconds a scatter fade takes (see the fade note above; scatter.js reads it as materials.fadeSeconds). */
+const FADE_SECONDS = 0.5
 
 const VERTEX_UNIFORMS = /* glsl */ `
 uniform float uTime;
@@ -89,6 +104,44 @@ const WIND_FLUTTER = (weight, amplitude) => /* glsl */ `
 const WIND_AMPLITUDE = Object.freeze({ sway: 0.28, flutter: 0.12 })
 const WIND_CHUNK = Object.freeze({ sway: WIND_SWAY, flutter: WIND_FLUTTER })
 
+// The scatter's fade (see the note at the top). vWorldFade: 1 drawn, 0..1 the share of the
+// pattern a fading-in level covers, -1..-2 (-1 - share) the complementary share a fading-out level gives up.
+// The threshold is interleaved gradient noise (an even grain with no grid to read as a screen door),
+// shifted per fade by vWorldFadeShift: both levels of one fade carry the same stamp, so the same shift,
+// while models dissolving side by side get different grains.
+const FADE_CHUNKS = Object.freeze({
+  vertexPars: /* glsl */ `
+uniform float uFadeClock;
+flat varying float vWorldFade;
+flat varying vec2 vWorldFadeShift;
+`,
+  vertexPosition: /* glsl */ `
+{
+  float fadeStamp = getBatchingColor( getIndirectIndex( gl_DrawID ) ).a;
+  vWorldFade = 1.0;
+  vWorldFadeShift = vec2( 0.0 );
+  if ( abs( fadeStamp ) >= 2.0 ) {
+    float fadeShare = clamp( ( uFadeClock - ( abs( fadeStamp ) - 2.0 ) ) * ${glslFloat(1 / FADE_SECONDS)}, 0.0, 1.0 );
+    vWorldFade = fadeStamp > 0.0 ? fadeShare : - 1.0 - fadeShare;
+    vWorldFadeShift = floor( fract( abs( fadeStamp ) * vec2( 7.13, 3.71 ) ) * 64.0 );
+  }
+}
+`,
+  fragmentPars: /* glsl */ `
+flat varying float vWorldFade;
+flat varying vec2 vWorldFadeShift;
+float worldDither( vec2 p ) {
+  return fract( 52.9829189 * fract( dot( p, vec2( 0.06711056, 0.00583715 ) ) ) );
+}
+`,
+  fragmentDiscard: /* glsl */ `
+if ( vWorldFade < 1.0 ) {
+  float fadeN = worldDither( floor( gl_FragCoord.xy ) + vWorldFadeShift );
+  if ( vWorldFade >= 0.0 ? fadeN >= vWorldFade : fadeN < - 1.0 - vWorldFade ) discard;
+}
+`,
+})
+
 /**
  * Write a flat vertex colour into a geometry so it works with the
  * vertex-coloured contract materials.
@@ -135,6 +188,8 @@ export async function create(ctx) {
     uSkyColor: { value: new THREE.Color() },
     uGroundColor: { value: new THREE.Color() },
     uFogColor: { value: new THREE.Color() },
+    // the scatter's fade clock in seconds (scatter.js advances it)
+    uFadeClock: { value: 0 },
   }
 
   function syncMood() {
@@ -158,6 +213,7 @@ export async function create(ctx) {
    *        (may use transformed, normal, uv, color and the _wind attribute)
    * @param {number} [options.windAmplitude] metres at weight 1 and strength 1
    * @param {Partial<Record<keyof typeof SLOTS, string>>} [options.chunks] GLSL to inject per slot
+   * @param {boolean} [options.fade] the scatter's fade (see the note at the top), in batched programs with instance colours only
    * @returns the same material
    */
   function patch(material, options = {}) {
@@ -173,13 +229,17 @@ export async function create(ctx) {
       chunks[slot] = (chunks[slot] || '') + '\n' + options.chunks[slot]
     }
 
-    const key = 'world:' + hashText(JSON.stringify(chunks))
+    const fade = Boolean(options.fade)
+    const key = 'world:' + hashText(JSON.stringify(chunks) + (fade ? '|fade' : ''))
     material.onBeforeCompile = shader => {
       Object.assign(shader.uniforms, uniforms)
-      for (const slot of Object.keys(chunks)) {
+      // three compiles a separate program for a BatchedMesh with instance colours (and keys it so)
+      const all = { ...chunks }
+      if (fade && shader.batchingColor) for (const slot of Object.keys(FADE_CHUNKS)) all[slot] = (all[slot] || '') + '\n' + FADE_CHUNKS[slot]
+      for (const slot of Object.keys(all)) {
         const { stage, anchor, before } = SLOTS[slot]
         if (!shader[stage].includes(anchor)) continue
-        const block = `\n// [world:${slot}]\n${chunks[slot]}\n`
+        const block = `\n// [world:${slot}]\n${all[slot]}\n`
         shader[stage] = shader[stage].replace(anchor, before ? block + anchor : anchor + block)
       }
     }
@@ -193,15 +253,17 @@ export async function create(ctx) {
   screenOff.colorSpace = THREE.SRGBColorSpace
   screenOff.needsUpdate = true
 
+  // Every material the scatter batches carries the fade; it only reaches the scatter's own programs.
+  // Keep it: re-patching one of these without { fade: true }, or replacing its onBeforeCompile, drops uFadeClock and breaks the scatter's fades.
   const materials = {
-    Matte: patch(new THREE.MeshLambertMaterial({ name: 'Matte', vertexColors: true })),
-    Foliage: patch(new THREE.MeshLambertMaterial({ name: 'Foliage', vertexColors: true }), { wind: 'sway' }),
-    Cloth: patch(new THREE.MeshLambertMaterial({ name: 'Cloth', vertexColors: true, side: THREE.DoubleSide }), { wind: 'flutter' }),
-    Gold: new THREE.MeshStandardMaterial({ name: 'Gold', color: 0xd9ad4e, metalness: 1, roughness: 0.3 }),
+    Matte: patch(new THREE.MeshLambertMaterial({ name: 'Matte', vertexColors: true }), { fade: true }),
+    Foliage: patch(new THREE.MeshLambertMaterial({ name: 'Foliage', vertexColors: true }), { wind: 'sway', fade: true }),
+    Cloth: patch(new THREE.MeshLambertMaterial({ name: 'Cloth', vertexColors: true, side: THREE.DoubleSide }), { wind: 'flutter', fade: true }),
+    Gold: patch(new THREE.MeshStandardMaterial({ name: 'Gold', color: 0xd9ad4e, metalness: 1, roughness: 0.3 }), { fade: true }),
     // The far LOD panes' lower colour, glossy, reflecting the painted sky (see buildSkyEnvironment).
-    Glass: new THREE.MeshStandardMaterial({ name: 'Glass', color: 0x5e7286, metalness: 0, roughness: 0.15, envMapIntensity: 1.3 }),
+    Glass: patch(new THREE.MeshStandardMaterial({ name: 'Glass', color: 0x5e7286, metalness: 0, roughness: 0.15, envMapIntensity: 1.3 }), { fade: true }),
     // Unlit: the vertex colour is the lamp's tint, the material colour its strength.
-    Glow: new THREE.MeshBasicMaterial({ name: 'Glow', vertexColors: true, color: new THREE.Color(1.5, 1.5, 1.5) }),
+    Glow: patch(new THREE.MeshBasicMaterial({ name: 'Glow', vertexColors: true, color: new THREE.Color(1.5, 1.5, 1.5) }), { fade: true }),
     Screen: new THREE.MeshStandardMaterial({
       name: 'Screen',
       color: 0x000000,
@@ -229,17 +291,20 @@ export async function create(ctx) {
   }
 
   /**
-   * Depth material that moves like a wind material. Assign it to
-   * mesh.customDepthMaterial so the shadow follows the sway.
-   * @param {'Foliage'|'Cloth'} name
+   * Depth material that moves like a wind material and fades like the scatter's
+   * batches. Assign it to mesh.customDepthMaterial so the shadow follows the sway
+   * and the fade (Matte: the fade only, otherwise three's own depth material).
+   * @param {'Foliage'|'Cloth'|'Matte'} name
    * @returns {THREE.MeshDepthMaterial}
    */
   function depth(name) {
     const wind = name === 'Foliage' ? 'sway' : name === 'Cloth' ? 'flutter' : null
-    if (!wind) throw new Error(`materials.depth: "${name}" does not move`)
+    if (!wind && name !== 'Matte') throw new Error(`materials.depth: no depth material for "${name}"`)
     let material = depthMaterials.get(name)
     if (!material) {
-      material = patch(new THREE.MeshDepthMaterial({ name: `${name}Depth`, depthPacking: THREE.RGBADepthPacking }), { wind })
+      material = wind
+        ? patch(new THREE.MeshDepthMaterial({ name: `${name}Depth`, depthPacking: THREE.RGBADepthPacking }), { wind, fade: true })
+        : patch(new THREE.MeshDepthMaterial({ name: `${name}Depth` }), { fade: true })
       depthMaterials.set(name, material)
     }
     return material
@@ -324,7 +389,7 @@ export async function create(ctx) {
     if (!skyTimer) skyTimer = setTimeout(buildSkyEnvironment, Math.max(0, skyBuilt + SKY_REBUILD_MS - performance.now()))
   })
 
-  const api = { get, has, names: MATERIAL_NAMES, uniforms, patch, tint, depth, setWind, setEnvironment, env: null, update, dispose }
+  const api = { get, has, names: MATERIAL_NAMES, uniforms, patch, tint, depth, setWind, setEnvironment, env: null, update, dispose, fadeSeconds: FADE_SECONDS }
 
   // Gold and Glass need something to reflect. A neutral studio room does until the sky can provide its own.
   const pmrem = new THREE.PMREMGenerator(ctx.renderer.instance)

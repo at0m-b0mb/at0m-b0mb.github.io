@@ -519,6 +519,7 @@ export async function create(ctx) {
       }
       offset.snap = true
       trackFreeCamera()
+      fitDepth()
       return
     }
     if (api.mode === 'follow') followPose(dt)
@@ -555,6 +556,13 @@ export async function create(ctx) {
       camera.translateY(strength * 0.5 * (Math.sin(clock * 31.3 + 2.1) + Math.sin(clock * 19.9 + 0.7)))
       trauma = Math.max(0, trauma - tuning.shake.decay * dt)
     }
+    fitDepth()
+  }
+
+  /** The depth buffer's near and far planes follow where the camera now stands (renderer.fitDepth). */
+  const groundAt = (x, z) => ctx.terrain.heightAt(x, z)
+  function fitDepth() {
+    if (ctx.renderer.fitDepth) ctx.renderer.fitDepth(ctx.terrain ? groundAt : null)
   }
 
   /** A named view frames the island for one aspect ratio: frame it again for the new one. */

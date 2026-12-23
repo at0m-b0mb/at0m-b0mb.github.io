@@ -4,8 +4,8 @@
  * already a trench (ground.js raises a 14 m ridge and cuts the road into it), so
  * the hill here is a grassy lid that fills the trench from the tunnel roof up
  * to the shoulders of the natural ridge, with a faceted rock face at each end.
- * Behind each face stands a brick portal: a stone arch ring, a blank name
- * panel, pilasters and a cornice. Inside, white tiles with a blue band, a
+ * Behind each face stands a brick portal: a stone arch ring, a name panel
+ * lettered with the cut's name, pilasters and a cornice. Inside, white tiles with a blue band, a
  * darker plinth, an arched ceiling and two rows of warm light strips; the road
  * stays the road ribbon and its narrow footpaths.
  *
@@ -17,7 +17,8 @@
  * Three meshes: the hill and portals on the shared Matte material, the lining on
  * a tile material (Matte's lighting plus a steady glow of its own colour, so the
  * inside stays bright under the roof), and the light strips on the shared Glow
- * material. Colliders: a wall each side along the whole bore (and the portal
+ * material; a fourth, the plates' lettering, is a canvas on an unlit decal as
+ * the milestones' is. Colliders: a wall each side along the whole bore (and the portal
  * walls beside the mouths), and a trimesh over the hill's top and rock faces.
  * The road itself is unchanged: the car still drives on the terrain.
  *
@@ -54,7 +55,9 @@ const BRICK = ['#b06448', '#a85d42', '#b86d50']
 const STONE = ['#d9cfb7', '#cbbfa2']
 const STONE_DARK = '#b7aa8c'
 const PANEL = '#efe7d2'
-const ROCK = ['#a09279', '#ac9e84', '#93866e']
+const PANEL_INK = '#2a231c'
+// warm sandstone, so the faces sit in the warm land instead of reading as grey concrete
+const ROCK = ['#b89c78', '#c2a682', '#ab8f6c']
 const LAMP = '#fff0cc'
 const TRUNK = '#6a4e38'
 const LEAF = ['#c8512a', '#d9a21f', '#d97a1c', '#8a8f34', '#b83e24']
@@ -336,24 +339,57 @@ export async function create(ctx) {
       m.y = b.y + (top.y - b.y) * k
       mids.push(m)
     })
-    const hint = new THREE.Vector3(0, 0.15, 0)
-    for (let i = 0; i < lastCol; i++) {
-      if (i === 0) continue
-      const rowsOf = [bottoms, mids, topRow.map(v => v.p)]
-      for (let r = 0; r < 2; r++) {
-        const a = rowsOf[r][i]
-        const b = rowsOf[r][i + 1]
-        const c = rowsOf[r + 1][i + 1]
-        const d = rowsOf[r + 1][i]
-        if (Math.max(c.y - b.y, d.y - a.y) < 0.02) continue
+    // Colours per vertex: the land's own at the foot of the outer columns, a warm rock through the middle,
+    // and toward the crown's grass at the brow, so the face grows out of the land instead of standing on it.
+    const rowsOf = [bottoms, mids, topRow.map(v => v.p)]
+    const colours = rowsOf.map((row, r) =>
+      row.map((p, i) => {
         const tone = ROCK[Math.floor(hash(i * 3 + r * 11 + (out > 0 ? 50 : 0)) * ROCK.length)]
-        const shadeK = (r === 0 ? 0.9 : 1.04) * (0.97 + 0.06 * hash(i + r * 5 + 100 + (out > 0 ? 70 : 0)))
-        const color = shade(tone, shadeK)
-        const tangent = route.poseAt(sPlane, 0)
-        hint.set(Math.sin(tangent.heading) * out, 0.15, Math.cos(tangent.heading) * out)
-        const h2 = hint.clone()
-        tri(outer, a, b, c, color, h2, true)
-        tri(outer, a, c, d, color, h2, true)
+        const rock = shade(tone, (r === 0 ? 0.93 : 1.02) * (0.97 + 0.06 * hash(i + r * 5 + 100 + (out > 0 ? 70 : 0))))
+        if (r === 2) return rock.lerp(topRow[i].color, 0.45)
+        if (r === 0 && Math.abs(COLUMNS[i]) >= BRICK_HALF) {
+          landColour(p.x, p.z, p.y, rgb)
+          return rock.lerp(col2.setRGB(rgb.r, rgb.g, rgb.b), 0.7)
+        }
+        return rock
+      })
+    )
+    // Normals: each facet's own, bent 60 percent toward the average of the facets round each vertex, so the
+    // face keeps its hand-cut planes without the hard grey breaks between them.
+    const tangent = route.poseAt(sPlane, 0)
+    const facing = new THREE.Vector3(Math.sin(tangent.heading) * out, 0.15, Math.cos(tangent.heading) * out)
+    const smoothN = rowsOf.map(row => row.map(() => new THREE.Vector3()))
+    const facets = []
+    for (let i = 1; i < lastCol; i++) {
+      for (let r = 0; r < 2; r++) {
+        if (Math.max(rowsOf[r + 1][i + 1].y - rowsOf[r][i + 1].y, rowsOf[r + 1][i].y - rowsOf[r][i].y) < 0.02) continue
+        for (const corners of [[[r, i], [r, i + 1], [r + 1, i + 1]], [[r, i], [r + 1, i + 1], [r + 1, i]]]) {
+          const [pa, pb, pc] = corners.map(([rr, ii]) => rowsOf[rr][ii])
+          e1.subVectors(pb, pa)
+          e2.subVectors(pc, pa)
+          const n = new THREE.Vector3().crossVectors(e1, e2)
+          if (n.lengthSq() < 1e-20) continue
+          if (n.dot(facing) < 0) {
+            corners.reverse()
+            n.negate()
+          }
+          n.normalize()
+          for (const [rr, ii] of corners) smoothN[rr][ii].add(n)
+          facets.push({ corners, n })
+        }
+      }
+    }
+    for (const row of smoothN) for (const n of row) if (n.lengthSq() > 0) n.normalize()
+    const bent = new THREE.Vector3()
+    for (const { corners, n } of facets) {
+      for (const [rr, ii] of corners) {
+        const p = rowsOf[rr][ii]
+        const c = colours[rr][ii]
+        bent.copy(n).lerp(smoothN[rr][ii], 0.6).normalize()
+        outer.p.push(p.x, p.y, p.z)
+        outer.n.push(bent.x, bent.y, bent.z)
+        outer.c.push(c.r, c.g, c.b)
+        collide.push(p.x, p.y, p.z)
       }
     }
   }
@@ -361,7 +397,7 @@ export async function create(ctx) {
   rockFace(s1, 1, grid[rows - 1])
 
   // =====================================================================
-  // 3. The portals: brick headwall, stone ring, pilasters, cornice, a blank panel
+  // 3. The portals: brick headwall, stone ring, pilasters, cornice, a lettered name panel
   // =====================================================================
   function portal(face, out) {
     // face: the brick plane's s; out: +1 / -1, the direction away from the tunnel along s
@@ -422,12 +458,13 @@ export async function create(ctx) {
       const [e, f] = sOut(0.1, 0.3)
       box(outer, e, f, -BRICK_HALF, BRICK_HALF, BRICK_TOP - 0.45, BRICK_TOP - 0.3, shade(STONE[1], 1))
     }
-    // the name panel: blank, a cream plate in a stone frame, above the arch
+    // the name panel: a cream plate in a stone frame, above the arch, lettered with the cut's name
     {
       const [a, b] = sOut(0.16, 0.2)
       box(outer, a, b, -3.3, 3.3, 7.75, 9.0 - 0.15, shade(STONE[1], 0.98))
       const [c, d] = sOut(0.24, 0.2)
       box(outer, c, d, -3.05, 3.05, 7.95, 8.8 - 0.15, shade(PANEL, 1))
+      plates.push({ s: face + out * 0.25, out })
     }
     // a keystone, proud of the ring
     {
@@ -436,6 +473,7 @@ export async function create(ctx) {
       box(outer, a, b, -0.4, 0.4, top - 0.75, top + 0.12, shade(STONE[0], 1.04))
     }
   }
+  const plates = []
   portal(sA, -1)
   portal(sB, 1)
 
@@ -528,8 +566,115 @@ export async function create(ctx) {
   const strips = new THREE.Mesh(toGeometry(lamps), glow)
   strips.name = 'tunnel-lights'
   root.add(hill, lining, strips)
+  const lettering = letterPlates(tunnel.name || 'The cut')
+  if (lettering) root.add(lettering)
   ctx.renderer.scene.add(root)
   root.updateMatrixWorld(true)
+
+  /**
+   * Both name plates' lettering: one canvas, one quad a centimetre proud of each plate, as the milestones do it.
+   * The page loads Inter late, so the word is drawn at once and again when Inter is in: the plate ends in the
+   * milestones' face whatever the timing. Where canvas letterSpacing is missing (older Safari) the letters are
+   * set one by one with the same tracking.
+   */
+  function letterPlates(name) {
+    const canvas = document.createElement('canvas')
+    canvas.width = 1024
+    canvas.height = 128
+    const g = canvas.getContext('2d')
+    if (!g) return null
+    const text = name.toUpperCase()
+    const letters = [...text]
+    const TRACK = 22
+    const FACE = 'Inter, "Helvetica Neue", Arial, sans-serif'
+    const native = 'letterSpacing' in g
+    const texture = new THREE.CanvasTexture(canvas)
+    texture.colorSpace = THREE.SRGBColorSpace
+    texture.anisotropy = 8
+    // the advance with the tracking after every letter, the last one too, as canvas letterSpacing measures it
+    const advance = () => (native ? g.measureText(text).width : letters.reduce((sum, ch) => sum + g.measureText(ch).width + TRACK, 0))
+    function draw() {
+      g.clearRect(0, 0, canvas.width, canvas.height)
+      g.fillStyle = PANEL_INK
+      g.textBaseline = 'middle'
+      if (native) g.letterSpacing = `${TRACK}px`
+      let size = 84
+      g.font = `800 ${size}px ${FACE}`
+      const room = canvas.width - 120
+      const wide = advance()
+      if (wide > room) {
+        size = Math.floor((size * room) / wide)
+        g.font = `800 ${size}px ${FACE}`
+      }
+      const y = canvas.height / 2 + 4
+      if (native) {
+        // letterSpacing adds its space after the last letter too: half of it back keeps the word centred
+        g.textAlign = 'center'
+        g.fillText(text, canvas.width / 2 + TRACK / 2, y)
+      } else {
+        g.textAlign = 'left'
+        let x = (canvas.width - (advance() - TRACK)) / 2
+        for (const ch of letters) {
+          g.fillText(ch, x, y)
+          x += g.measureText(ch).width + TRACK
+        }
+      }
+      texture.needsUpdate = true
+    }
+    draw()
+    const fonts = typeof document !== 'undefined' ? document.fonts : null
+    if (fonts && fonts.load) {
+      fonts.load('800 84px Inter', text).then(
+        faces => {
+          if (faces.length && !mesh.userData.gone) draw()
+        },
+        () => {
+          /* the fallback sans stays, as on the milestones */
+        },
+      )
+    }
+    const positions = []
+    const uvs = []
+    const index = []
+    const right = new THREE.Vector3()
+    for (const { s, out } of plates) {
+      // the quad: 5.7 x 0.6 m on the plate's face; u runs left to right as seen from outside the bore
+      const corners = [P(s, -2.85, 8.0), P(s, 2.85, 8.0), P(s, 2.85, 8.6), P(s, -2.85, 8.6)]
+      const pose = route.poseAt(s, 0)
+      const outward = new THREE.Vector3(Math.sin(pose.heading) * out, 0, Math.cos(pose.heading) * out)
+      right.crossVectors(outward, Y_AXIS).negate()
+      const flip = corners[1].clone().sub(corners[0]).dot(right) < 0
+      const base = positions.length / 3
+      corners.forEach((p, k) => {
+        positions.push(p.x, p.y, p.z)
+        const u = k === 0 || k === 3 ? 0 : 1
+        uvs.push(flip ? 1 - u : u, k < 2 ? 0 : 1)
+      })
+      // wound to face outward
+      const n = new THREE.Vector3().crossVectors(corners[1].clone().sub(corners[0]), corners[2].clone().sub(corners[0]))
+      if (n.dot(outward) >= 0) index.push(base, base + 1, base + 2, base, base + 2, base + 3)
+      else index.push(base, base + 2, base + 1, base, base + 3, base + 2)
+    }
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+    geometry.setIndex(index)
+    geometry.computeVertexNormals()
+    geometry.computeBoundingSphere()
+    const paint = new THREE.MeshBasicMaterial({
+      name: 'TunnelLettering',
+      map: texture,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
+    const mesh = new THREE.Mesh(geometry, paint)
+    mesh.name = 'tunnel-lettering'
+    mesh.renderOrder = 2
+    return mesh
+  }
 
   // =====================================================================
   // 6. Colliders: walls along the bore, the hill's top and faces
@@ -600,6 +745,12 @@ export async function create(ctx) {
     lining.geometry.dispose()
     strips.geometry.dispose()
     tile.dispose()
+    if (lettering) {
+      lettering.userData.gone = true
+      lettering.geometry.dispose()
+      lettering.material.map.dispose()
+      lettering.material.dispose()
+    }
     blockout.show(GROUP)
   }
 

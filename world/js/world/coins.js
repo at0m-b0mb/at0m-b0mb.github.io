@@ -289,6 +289,32 @@ export async function create(ctx) {
         best = i
       }
     }
+    // A control point off the line as drawn (chaikin rounds the corners; ground.js cuts each line at the main
+    // carriageway, and the monument loop's crescent across the road is gone): the flattest point of the drawn
+    // line instead, clear of its mouths, nearest its middle.
+    const ground = terrain && terrain.ground
+    const line = ground && ground.spurs ? ground.spurs.find(entry => entry.id === slot.spur && !entry.disc) : null
+    if (line && ground.spurAt && ground.sidePoint) {
+      const hit = ground.spurAt(pts[best][0], pts[best][1])
+      if (!(hit && hit.line === line && hit.d < line.half)) {
+        const total = line.arc[line.arc.length - 1]
+        const clear = Math.min(14, total / 4)
+        let bestA = total / 2
+        let low = Infinity
+        for (let A = clear; A <= total - clear + 1e-6; A += 2) {
+          const p = ground.sidePoint(line, A, 0)
+          const slope = terrain.slopeAt ? terrain.slopeAt(p.x, p.z) : 0
+          const score = slope * 10 + Math.abs(A - total / 2) * 0.005
+          if (score < low) {
+            low = score
+            bestA = A
+          }
+        }
+        const p = ground.sidePoint(line, bestA, 0)
+        const q = ground.sidePoint(line, bestA + 1, 0)
+        return { x: p.x, z: p.z, top: -Infinity, yaw: Math.atan2(q.x - p.x, q.z - p.z) }
+      }
+    }
     const a = pts[best - 1]
     const b = pts[best]
     return { x: b[0], z: b[1], top: -Infinity, yaw: Math.atan2(b[0] - a[0], b[1] - a[1]) }

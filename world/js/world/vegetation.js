@@ -263,6 +263,8 @@ export async function create(ctx) {
   const PLAZA_BEDS = { x: 1400, z: 290, r0: 26.5, r1: 31, per: 3 }
   function monumentGrounds(part) {
     const ignore = new Set(['tree', 'tree-crown', 'plant']) // benches, lamps and the like keep their spot
+    // the ground's own paved kinds (the gravel forecourt and walks of the Capitol's plaza) grow nothing (F068)
+    const paved = (x, z) => NO_COVER.has(terrain.biomeAt(x, z).kind)
     const offRoad = (x, z, pad) => {
       const near = route.nearest(x, z, {})
       if (near.distance < half(near.s) + pad) return false
@@ -313,7 +315,7 @@ export async function create(ctx) {
       const n = Math.round((Math.PI * (g.outer * g.outer - g.inner * g.inner)) / g.per)
       for (let i = 0; i < n; i++) {
         const p = sample()
-        if (!kept(p) || !offRoad(p.x, p.z, 0.5) || excl.hit(p.x, p.z, 0.8, ignore)) continue
+        if (!kept(p) || !offRoad(p.x, p.z, 0.5) || excl.hit(p.x, p.z, 0.8, ignore) || paved(p.x, p.z)) continue
         cover(rng, p.x, p.z, g.usa, p.r < g.inner + 8)
         placed++
       }
@@ -329,7 +331,7 @@ export async function create(ctx) {
         for (let k = 0; k < b.across; k++) {
           const off = half(s) + 1 + Math.pow(rng(), 1.4) * 40
           const pose = route.poseAt(s + (rng() - 0.5) * 1.6, b.side * off)
-          if (!offRoad(pose.x, pose.z, 0.8) || excl.hit(pose.x, pose.z, 0.8, ignore)) continue
+          if (!offRoad(pose.x, pose.z, 0.8) || excl.hit(pose.x, pose.z, 0.8, ignore) || paved(pose.x, pose.z)) continue
           cover(rng, pose.x, pose.z, false, false, true)
           placed++
         }
@@ -347,7 +349,8 @@ export async function create(ctx) {
         const a = rng() * TAU
         const x = pb.x + Math.cos(a) * r
         const z = pb.z + Math.sin(a) * r
-        if (!offRoad(x, z, 0.6) || excl.hit(x, z, 0.6, ignore)) continue
+        // the beds keep to the lawn: where the ring crosses the forecourt's gravel, that stretch stays clear (F068)
+        if (!offRoad(x, z, 0.6) || excl.hit(x, z, 0.6, ignore) || paved(x, z)) continue
         const roll = rng()
         const model = roll < 0.55 ? pick(rng, ['Wildflowers05', 'Wildflowers06']) : roll < 0.8 ? 'FloweringShrub04' : pick(rng, ['Bush01', 'Bush03'])
         scatter.plan.add({ model, x, z, yaw: rng() * TAU, scale: 1 + rng() * 0.5, rank: rng() * 0.6, tint: null, owner: 'cover', collide: false, sink: 0.03 })
@@ -371,6 +374,8 @@ export async function create(ctx) {
   const DRY_TUFTS = ['GrassTuft04', 'GrassTuft05', 'GrassTuft06']
   const GREEN_TUFTS = ['GrassTuft01', 'GrassTuft02', 'GrassTuft03']
   const NO_COVER = new Set(['water', 'sidewalk', 'brick', 'cobble', 'gravel', 'paving', 'court', 'sand'])
+  /** Cover keeps this far outside a prop's exclusion circle (a hand pump's is 1 m: 1.2 m from its axis). */
+  const PROP_CLEAR = 0.2
 
   /** Rocks, reeds, tufts, meadow patches and wild flowers, by ground kind and district. */
   function groundCover() {
@@ -401,6 +406,8 @@ export async function create(ctx) {
           const kind = w.kind
           if (NO_COVER.has(kind)) continue
           if (excl.hit(pose.x, pose.z, 0.8, new Set(['tree', 'tree-crown', 'plant', 'prop']))) continue
+          // and 1.2 m clear of a prop (a hand pump's slab grew a tuft, F068): its 1 m circle plus 0.2 m
+          if (excl.hit(pose.x, pose.z, PROP_CLEAR, new Set(['tree', 'tree-crown', 'plant']))) continue
           const bands = route.vegBands(sEff)
           const usa = bands.usa > rng() * (bands.usa + bands.india + bands.coast + 1e-6)
           const roll = rng()
@@ -491,7 +498,7 @@ export async function create(ctx) {
     scatterTrees({ salt: 'more:', k: 0.9, bonus: true })
     farGroves({ salt: 'more:', k: 1.2, bonus: true })
     const rng = createRng(hashSeed(seed, 'fullness'))
-    const free = (x, z, r) => !excl.hit(x, z, r, new Set(['tree', 'tree-crown', 'plant', 'prop']))
+    const free = (x, z, r) => !excl.hit(x, z, r, new Set(['tree', 'tree-crown', 'plant', 'prop'])) && !excl.hit(x, z, PROP_CLEAR, new Set(['tree', 'tree-crown', 'plant']))
     let n = 0
     for (let s = 6; s < route.length - 4; s += 2.6) {
       const seg = layout.segments[route.segmentIndexAt(s)].id

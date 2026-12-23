@@ -274,7 +274,7 @@ const ATTRACTIONS = [
     asset: asset('GatewayOfIndia', 'landmarks-india'), footprint: [28, 23.7], height: 17.5, arrive: arrive(208, -148, 105),
     view: { s: 1352, bearingDeg: 15, distance: 117, note: 'against the sea haze; under the arch at s 1470' },
     pieces: [
-      { id: 'gateway-arch', name: 'Gateway of India', asset: asset('GatewayOfIndia', 'landmarks-india'), shape: 'arch', at: { s: 1470, offset: 17.5 }, facingDeg: 97, size: [28, 10.4, 17.5], clear: [7.4, 10.4], collide: true },
+      { id: 'gateway-arch', name: 'Gateway of India', asset: asset('GatewayOfIndia', 'landmarks-india'), shape: 'arch', at: { s: 1470, offset: 17.5 }, facingDeg: 97, size: [28, 10.4, 17.5], clear: [7.4, 10.4], collide: true, reserveRadius: 18 }, // the platform is 28 x 23.7 m and its pad banks reach 3 m past it: nothing grows on them (the circle stops at the road's centre line)
     ],
   },
   {
@@ -349,7 +349,7 @@ const ATTRACTIONS = [
     id: 'indiagate', title: 'India Gate', priority: 'C', plaque: ['INDIA GATE', 'DELHI'], x: -610, z: 70, radius: 24, facingDeg: 180,
     asset: asset('IndiaGate', 'landmarks-india'), footprint: [17.6, 13.9], height: 20.5, arrive: arrive(-610, -20, 0),
     view: { s: 590, bearingDeg: 90, distance: 144, note: 'down the side avenue from the market street' },
-    pieces: [{ id: 'indiagate-arch', name: 'India Gate', asset: asset('IndiaGate', 'landmarks-india'), x: -610, z: 70, facingDeg: 180, size: [17.6, 13.9, 20.5], collide: true }],
+    pieces: [{ id: 'indiagate-arch', name: 'India Gate', asset: asset('IndiaGate', 'landmarks-india'), x: -610, z: 70, facingDeg: 180, size: [17.6, 13.9, 20.5], collide: true, reserveRadius: 27 }], // the forecourt reaches 26 m out (court.js): nothing grows on it
   },
 ]
 
@@ -493,15 +493,17 @@ export const tunnels = [{ id: 'cut', name: 'The cut', from: 2207, to: 2248, widt
 /** Side roads and loops (2.3): data for the road builder; points are approximate where the plan gives only a length. */
 export const spurs = [
   { id: 'qutub-court', name: 'Qutub court spur', from: 258, priority: 'A', width: 4.5, points: [[-846, 106], [-866, 84], [-884, 64]] },
-  { id: 'delhi-ring', name: 'Ring of lanes', from: 0, priority: 'B', width: 4.5, points: [[-1000, 300], [-1035, 275], [-1058, 318], [-1030, 352], [-985, 340], [-952, 296], [-955, 255]] },
+  // the ring leaves the street square at s 14 and comes back square at s 63.6: it used to start at the
+  // Courtyard House's gate and run through the gate and the east wing
+  { id: 'delhi-ring', name: 'Ring of lanes', from: 14, priority: 'B', width: 4.5, points: [[-990.32, 289.89], [-1002.05, 279], [-1035, 275], [-1058, 318], [-1030, 352], [-985, 340], [-952, 296], [-945.46, 267.85], [-955.09, 255.07]] },
   { id: 'market-backlane', name: 'Back lane', from: 330, priority: 'B', width: 4.5, along: { from: 330, to: 600, offset: 42 } },
-  { id: 'indiagate-avenue', name: 'India Gate avenue', from: 590, priority: 'C', width: 7, points: [[-610, -76], [-610, 48]] },
+  { id: 'indiagate-avenue', name: 'India Gate avenue', from: 590, priority: 'C', width: 7, points: [[-610, -76], [-610, 52]] }, // ends at the forecourt's north edge (court.js)
   { id: 'village-track', name: 'Village track', from: 915, priority: 'B', width: 3.5, points: [[-305, -118], [-312, -90], [-292, -58], [-262, -70], [-258, -104], [-262, -122]] },
   { id: 'taj-spur', name: 'Taj spur', from: 1290, priority: 'B', width: 6, points: [[60, -150], [62, -128], [62, -66], [56, -20], [55, 10]] },
   { id: 'timessquare-loop', name: 'Times Square block', from: 2076, priority: 'B', width: 5.5, points: [[765, -190], [738, -196], [742, -282], [785, -285]] },
   { id: 'baltimore-grid', name: 'Baltimore blocks', from: 2485, priority: 'B', width: 6, area: { x0: 1085, z0: -400, x1: 1205, z1: -275 } },
   { id: 'quad-loop', name: 'Quad loop', from: 2710, priority: 'A', width: 4.5, points: [[1265, -350], [1222, -404], [1222, -476], [1278, -476], [1278, -404], [1265, -350]] },
-  { id: 'pentagon-overlook', name: 'River overlook', from: 2966, priority: 'A', width: 6, points: [[1360, -205], [1348, -198], [1348, -188], [1360, -182]] },
+  { id: 'pentagon-overlook', name: 'River overlook', from: 2960, priority: 'A', width: 6, points: [[1357.81, -200.71], [1348.81, -200.73]] }, // a short lane square off the road to the terrace on the bank (court.js); its coin lies at the lane's end
   { id: 'monument-loop', name: 'Monument loop', from: 3150, priority: 'B', width: 5, points: circle(1400, 35, 40, 16) },
   { id: 'capitol-loop', name: 'Turn-round loop', from: 3434, priority: 'A', width: 7, points: circle(1400, 290, 22, 16) },
 ]

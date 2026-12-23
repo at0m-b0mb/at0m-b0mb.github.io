@@ -58,8 +58,9 @@ export async function create(ctx) {
   const pick = (rng, list) => list[Math.floor(rng() * list.length)]
   const toWorld = (rec, lx, lz) => [rec.x + lx * Math.cos(rec.yaw) + lz * Math.sin(rec.yaw), rec.z - lx * Math.sin(rec.yaw) + lz * Math.cos(rec.yaw)]
 
-  const person = (model, x, z, yaw, district, { rank = 0.2, tint = null, sink = 0.02, scale = 1 } = {}) => {
-    scatter.plan.add({ model, x, z, yaw, scale, rank, tint, owner: 'person', collide: false, sink })
+  const person = (model, x, z, yaw, district, { rank = 0.2, tint = null, sink = 0.02, scale = 1, stepped = false } = {}) => {
+    const rec = scatter.plan.add({ model, x, z, yaw, scale, rank, tint, owner: 'person', collide: false, sink })
+    if (stepped) rec.stepped = true
     info.total++
     info.byDistrict[district] = (info.byDistrict[district] || 0) + 1
   }
@@ -68,6 +69,18 @@ export async function create(ctx) {
   function barred(x, z) {
     const near = (a, b, r) => Math.hypot(x - a, z - b) < r
     return near(1400, 365, 150) || near(1264, -165, 110) || near(-905, 40, 36)
+  }
+
+  /** The countryside's solid footprints (its parked buses, barns, silos): its boxes in the exclusion grid. */
+  function countrySolids() {
+    const at = new Set()
+    for (const chunk of scatter.plan.chunks.values()) for (const r of chunk.records) if (r.owner === 'country') at.add(`${r.x},${r.z}`)
+    return (excl.shapes || []).filter(b => b.tag === 'building' && b.hw !== undefined && at.has(`${b.x},${b.z}`))
+  }
+  const inBox = (b, x, z, r) => {
+    const u = (x - b.x) * b.c - (z - b.z) * b.s
+    const v = (x - b.x) * b.s + (z - b.z) * b.c
+    return Math.abs(u) < b.hw + r && Math.abs(v) < b.hd + r
   }
 
   function chai(slot) {
@@ -105,13 +118,50 @@ export async function create(ctx) {
       person(pick(rng, CAST.shop), pose.x, pose.z, pose.heading - HALF_PI, 'market', { rank: 0.05 })
     }
     // sitters on the stoops of the Baltimore rows
+    const stoops = []
+    const stoop = (r, s, side) => {
+      const pose = route.poseAt(s, side * 6.9)
+      if (excl.hit(pose.x, pose.z, 0.5, new Set(['building', 'tree-crown', 'plant', 'tree']))) return
+      person(pick(r, CAST.sitters), pose.x, pose.z, pose.heading + (side < 0 ? -HALF_PI : HALF_PI), 'rowhouses', { rank: 0.1, sink: 0.55 })
+      stoops.push(s)
+    }
     for (let s = 2476; s < 2668; s += 22 + rng() * 14) {
       const side = rng() < 0.5 ? -1 : 1
-      const pose = route.poseAt(s, side * 6.9)
-      if (excl.hit(pose.x, pose.z, 0.5, new Set(['building', 'tree-crown', 'plant', 'tree']))) continue
-      person(pick(rng, CAST.sitters), pose.x, pose.z, pose.heading + (side < 0 ? -HALF_PI : HALF_PI), 'rowhouses', { rank: 0.1, sink: 0.55 })
+      stoop(rng, s, side)
+    }
+    // and topped up from their own seed: the pass above draws from the stream every district before it shares, so
+    // a placement change upstream (a shop front in Delhi) reshuffles it and can leave long rows empty. A stoop
+    // gets a sitter where no one sits within 12 m (they stay on the steps, 6.9 m out, nowhere near the cars)
+    const rngStoop = createRng(hashSeed(seed, 'life-stoops'))
+    for (let s = 2480; s < 2668; s += 8 + rngStoop() * 6) {
+      const side = rngStoop() < 0.5 ? -1 : 1
+      if (stoops.some(t => Math.abs(t - s) < 12)) continue
+      stoop(rngStoop, s, side)
     }
     // walkers: one rule per district
+    const solids = countrySolids()
+    /** (x, z) as it is, or the nearest spot beside the countryside solid it stands in; null if there is none. */
+    function outOfSolid(x, z, r) {
+      const box = solids.find(b => inBox(b, x, z, r))
+      if (!box) return [x, z]
+      const u = (x - box.x) * box.c - (z - box.z) * box.s
+      const v = (x - box.x) * box.s + (z - box.z) * box.c
+      const m = r + 0.3
+      const ways = [[box.hw + m, v], [-box.hw - m, v], [u, box.hd + m], [u, -box.hd - m]]
+      ways.sort((p, q) => Math.hypot(p[0] - u, p[1] - v) - Math.hypot(q[0] - u, q[1] - v))
+      for (const [lu, lv] of ways) {
+        const tx = box.x + lu * box.c + lv * box.s
+        const tz = box.z - lu * box.s + lv * box.c
+        if (barred(tx, tz) || route.water(tx, tz) || solids.some(b => inBox(b, tx, tz, r))) continue
+        if (excl.hit(tx, tz, r, new Set(['tree-crown', 'plant', 'person']))) continue
+        const wet = ctx.terrain.ground && ctx.terrain.ground.waterAt(tx, tz)
+        if (wet && wet.record && wet.sd < 1.5) continue
+        const near = route.nearest(tx, tz)
+        if (Math.abs(near.offset) < route.widthAt(near.s) / 2 + 1.2) continue
+        return [tx, tz]
+      }
+      return null
+    }
     for (const zone of WALKERS) {
       for (let s = zone.from; s < zone.to; s += 2) {
         for (const side of zone.sides || [-1, 1]) {
@@ -127,10 +177,37 @@ export async function create(ctx) {
           const model = pick(rng, CAST[kind])
           // standing or strolling along the footpath, either way
           const yaw = pose.heading + (rng() < 0.5 ? 0 : Math.PI) + (rng() - 0.5) * 0.7
-          person(model, pose.x, pose.z, yaw, zone.id, { rank: rng() * 0.8 })
+          const rank = rng() * 0.8
           excl.circle(pose.x, pose.z, 0.9, 'person')
+          // the test above lets people stand against buildings, so it lets them into a parked bus or a barn too:
+          // one drawn inside a countryside solid steps out of it and stands there (motion-life.js gives a stepped
+          // record no path but draws for it as before: the draws stay as they were, so nobody else moves)
+          const spot = outOfSolid(pose.x, pose.z, 0.5)
+          if (spot) person(model, spot[0], spot[1], yaw, zone.id, { rank, stepped: spot[0] !== pose.x || spot[1] !== pose.z })
         }
       }
+    }
+    // and the far end of the Mall topped up from its own seed, as the stoops are: the walkers share one stream
+    // with every district before them, so a placement change upstream slid this stretch's people about 28 m
+    // back along the road, behind the visitor driving toward the Capitol. A kite flyer or a reader (models that
+    // never get a path, so motion-life.js draws nothing for them) stands where nobody stands within 10 m
+    const rngMall = createRng(hashSeed(seed, 'life-mall'))
+    const near = (x, z, r) => {
+      for (const chunk of scatter.plan.chunks.values()) for (const q of chunk.records) if (q.owner === 'person' && Math.hypot(q.x - x, q.z - z) < r) return true
+      return false
+    }
+    for (let s = 3200; s < 3330; s += 9 + rngMall() * 6) {
+      const side = rngMall() < 0.5 ? -1 : 1
+      const off = 6 + rngMall() * 8
+      const model = pick(rngMall, rngMall() < 0.6 ? CAST.kite : CAST.reader)
+      const yaw = rngMall() * TAU
+      const pose = route.poseAt(s, side * off)
+      if (barred(pose.x, pose.z) || route.water(pose.x, pose.z) || near(pose.x, pose.z, 10)) continue
+      if (excl.hit(pose.x, pose.z, 0.6, new Set(['tree-crown', 'plant'])) || solids.some(b => inBox(b, pose.x, pose.z, 0.6))) continue
+      const wet = ctx.terrain.ground && ctx.terrain.ground.waterAt(pose.x, pose.z)
+      if (wet && wet.record && wet.sd < 1.5) continue
+      person(model, pose.x, pose.z, yaw, 'mall', { rank: 0.3 })
+      excl.circle(pose.x, pose.z, 0.9, 'person')
     }
     // the campus benches
     const rng2 = createRng(hashSeed(seed, 'life2'))

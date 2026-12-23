@@ -29,6 +29,8 @@ import { getScatter } from './scatter.js'
 const GROUP = 'canyon-right'
 /** The shop front stands this far out from the road's centre line (the road is 5.5 m to its edge). */
 const FRONT = 7.6
+/** How far the corner pilasters of the shopfront stand out past the side walls. */
+const CORNER_WRAP = 0.04
 
 const IRON = '#2b2825'
 const TAR = '#3f3b38'
@@ -313,11 +315,12 @@ export async function create(ctx) {
         const nOut = 0.3 + len * Math.cos(tilt)
         fp(f, u, topY - len * Math.sin(tilt) - 0.1, wbay + 0.2, 0.28, 0.01, awn[0], { at: nOut - 0.005 })
       }
-      // pilasters between bays and at the corners
+      // pilasters between bays and at the corners. The corner ones wrap the corner by CORNER_WRAP: flush with
+      // the side wall, their side face lay in the wall's own plane and the two fought along the corner.
       for (let i = 0; i <= bays; i++) {
         const u = -f.len / 2 + pitch * i
         const edge = i === 0 || i === bays
-        fp(f, edge ? u + (i === 0 ? 0.3 : -0.3) : u, floorY + 0.8 + (gh - 0.8) / 2, edge ? 0.6 : 0.5, gh - 0.8, 0.26, spec.trim)
+        fp(f, edge ? u + (i === 0 ? 0.3 - CORNER_WRAP : CORNER_WRAP - 0.3) : u, floorY + 0.8 + (gh - 0.8) / 2, edge ? 0.6 : 0.5, gh - 0.8, 0.26, spec.trim)
       }
       // the sides get plain shop windows and a base too
       for (const name of ['minus', 'plus']) {
@@ -359,13 +362,14 @@ export async function create(ctx) {
         const n = Math.round(f.len / 1.3)
         for (let i = 0; i < n; i++) fp(f, -f.len / 2 + (f.len / n) * (i + 0.5), y - 0.78, 0.28, 0.6, 0.36, spec.trim)
       }
-      // parapet
+      // parapet: the street and back walls run to the outer corners, the side walls fit between them
+      // (they used to overlap at the corners, and the two tops fought there)
       const t = 0.3
       const h = 0.75
-      box(tier.x1 - tier.x0 + 1.4, h, t, (tier.x0 + tier.x1) / 2, y + 0.18 + h / 2, tier.z0 - 0.7, spec.cornice)
-      box(t, h, tier.z1 - tier.z0 + 1.4, tier.x0 - 0.7, y + 0.18 + h / 2, (tier.z0 + tier.z1) / 2, spec.cornice)
-      box(t, h, tier.z1 - tier.z0 + 1.4, tier.x1 + 0.7, y + 0.18 + h / 2, (tier.z0 + tier.z1) / 2, spec.cornice)
-      box(tier.x1 - tier.x0 + 1.4, h, t, (tier.x0 + tier.x1) / 2, y + 0.18 + h / 2, tier.z1 + 0.7, spec.cornice)
+      box(tier.x1 - tier.x0 + 1.4 + t, h, t, (tier.x0 + tier.x1) / 2, y + 0.18 + h / 2, tier.z0 - 0.7, spec.cornice)
+      box(t, h, tier.z1 - tier.z0 + 1.4 - t, tier.x0 - 0.7, y + 0.18 + h / 2, (tier.z0 + tier.z1) / 2, spec.cornice)
+      box(t, h, tier.z1 - tier.z0 + 1.4 - t, tier.x1 + 0.7, y + 0.18 + h / 2, (tier.z0 + tier.z1) / 2, spec.cornice)
+      box(tier.x1 - tier.x0 + 1.4 + t, h, t, (tier.x0 + tier.x1) / 2, y + 0.18 + h / 2, tier.z1 + 0.7, spec.cornice)
       // roof deck inside it
       box(tier.x1 - tier.x0 + 1.2, 0.2, tier.z1 - tier.z0 + 1.2, (tier.x0 + tier.x1) / 2, y + 0.1, (tier.z0 + tier.z1) / 2, TAR)
     }

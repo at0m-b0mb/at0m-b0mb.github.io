@@ -40,8 +40,27 @@ const ROAD_PROP = 5
 const DRAW_RANGE = 1100
 /** Ground that varies more than this under a model gets a level terrace (pad) under it. */
 const PAD_SPREAD = 0.6
+/**
+ * Below PAD_SPREAD a model stands up to this share of the spread above the lowest sample (it sat on the
+ * lowest, 0.4 m into the land on its uphill side), as far as the part of it built under its base (its
+ * skirt) still reaches the land on the downhill side.
+ */
+const SEAT_RAISE = 0.75
+/**
+ * Pads whose sides are a 1:2 grass bank in the land's own colours (not a steep bank in the pad's colour).
+ * Not the Pentagon's: its 1:2 fill would reach 9 m out over the lake's sand and over trees and reeds the
+ * scatter has already seated on the natural land, so it keeps the short bank until the scatter keeps off it.
+ */
+const PAD_BATTER = new Set(['capitol'])
 /** Pad colours by site (gouache paving, lawn or sandstone). */
-const PAD_COLOURS = { taj: '#d2b08a', gateway: '#d8b394', redfort: '#c9a07a', qutub: '#d2b08a', indiagate: '#c9a07a', pentagon: '#93ab62', capitol: '#93ab62', campus: '#93ab62', monument: '#93ab62', liberty: '#93ab62', wallstreet: '#c9bfa8', empire: '#c9bfa8', lincoln: '#93ab62' }
+const PAD_COLOURS = { taj: '#d2b08a', gateway: '#b8a78e', redfort: '#c9a07a', qutub: '#d2b08a', indiagate: '#c9a07a', pentagon: '#93ab62', capitol: '#93ab62', campus: '#93ab62', monument: '#93ab62', liberty: '#93ab62', wallstreet: '#c9bfa8', empire: '#c9bfa8', lincoln: '#93ab62' }
+/**
+ * Pads cut to a model's own platform (model-local metres) and sides with no bank. The Gateway's quay-stone
+ * platform is 28 m across and stands at the carriageway's edge: its pad stops at the platform on the road
+ * side and drops sheer there (the bank used to run 0.7 m into the lane); front and back keep the bank
+ * under the steps.
+ */
+const PAD_FIT = { gateway: { x1: 13.95, sheer: '+x' } }
 
 /**
  * Placement changes against layout.sites, by piece id (or new ids), with the
@@ -59,20 +78,26 @@ const PLACE = {
   'liberty-island': { x: 665, z: -285, facingDeg: 180, y: 0 },
   'liberty-statue': { x: 665, z: -285, facingDeg: 292, y: 0, onto: 'liberty-island' },
   // The pack's garden is symmetric along its axis: laid behind the tomb, its
-  // long axis north-south, flush with the tomb's back terrace.
-  'taj-garden': { x: -5, z: 42, facingDeg: 0 },
+  // long axis north-south, flush with the tomb's back terrace. The site's land is one level (ground.js
+  // SITE_LEVELS): the tomb and the mosques stand on it and the garden 0.2 m up, so its lawn top (0.1 m over
+  // its base) meets the tomb's apron top (0.3 m over the tomb's); its 0.2 m skirt reaches the land.
+  'taj-garden': { x: -5, z: 42, facingDeg: 0, base: 0.2 },
   // The cluster is built round a bow-tie plaza with a street down each side and
   // One Times Square on the axis. The road bends inside the cluster, so the pose
   // was searched (s 2050-2200 against One Times Square, the steps and the tower
   // faces): turned round (One Times Square at the south end, where the road is
   // straight) and set 7.3 m right of s 2130, the road keeps 0.55 m clear of all of them.
-  'timessquare-cluster': { site: 'timessquare', asset: { name: 'TimesSquare', pack: 'landmarks-usa-2' }, x: 783.56, z: -242.38, facingDeg: 351.6, y: 'road', sink: 0.12, hides: ['timessquare-west', 'timessquare-east'] },
+  // Its floor plate's street (6 cm over its base) is the road from s 2096 to 2166: route.js holds the road
+  // level there and the model stands 3 cm under that level, so the plate's street is the road surface.
+  'timessquare-cluster': { site: 'timessquare', asset: { name: 'TimesSquare', pack: 'landmarks-usa-2' }, x: 783.56, z: -242.38, facingDeg: 351.6, y: 'road', sink: 0.03, hides: ['timessquare-west', 'timessquare-east'] },
   // The monument model carries its own round plaza (44 m): it stands on the
   // ground, and the blockout knoll (a 10 m top) goes with the blockout shaft.
   'monument-shaft': { base: 0, hides: ['monument-knoll'] },
   // The Red Fort wall: modules along the chord of the run; the gate stands in
-  // the gap of module 5 (layout's gate record was moved onto that module's chord).
-  'redfort-wall': { skipNear: { x: -692.8, z: -107.9, r: 6 }, hides: ['redfort-bastion-w', 'redfort-bastion-e'] },
+  // the gap of module 5 (layout's gate record was moved onto that module's chord). The gate's towers reach
+  // 11.75 m either side of its axis, the modules beside the gap ended 13 m out: they reach `tuck` m further
+  // toward the gate, so their ends stand 0.5 m inside the towers (there was a see-through slit each side).
+  'redfort-wall': { skipNear: { x: -692.8, z: -107.9, r: 6, tuck: 1.8 }, hides: ['redfort-bastion-w', 'redfort-bastion-e'] },
   // Home: the HomeCourtyard model is not built yet, so the court is made of
   // what exists: the Delhi gate (3.6 m passage, the car is 1.6 m wide) on the
   // lane side and Delhi houses round the other three sides, facing in, with a
@@ -197,7 +222,9 @@ export async function create(ctx) {
         y = high + (p.base || 0) - (p.sink ?? SINK)
         addPad(p, low - 1.5, y + (p.sink ?? SINK) - 0.02)
       } else {
-        y = low + (p.base || 0) - (p.sink ?? SINK)
+        const sink = p.sink ?? SINK
+        const raise = Math.max(0, Math.min(SEAT_RAISE * (high - low), -local.min.y + sink - 0.05))
+        y = low + raise + (p.base || 0) - sink
       }
     }
     p.placedY = y
@@ -219,22 +246,76 @@ export async function create(ctx) {
   /** A level terrace under a model on uneven ground: its top the model's footprint, its sides a steep bank. */
   function addPad(p, bottom, top) {
     const lb = p.local
-    const w = lb.max.x - lb.min.x + 1
-    const d = lb.max.z - lb.min.z + 1
+    const fit = PAD_FIT[p.site] || {}
+    // the top's edges, model-local: half a metre round the model, or a side cut to the model's own edge
+    const x0 = fit.x0 ?? lb.min.x - 0.5
+    const x1 = fit.x1 ?? lb.max.x + 0.5
+    const z0 = fit.z0 ?? lb.min.z - 0.5
+    const z1 = fit.z1 ?? lb.max.z + 0.5
     // The bank is at most 3 m wide, so a terrace never reaches across a road beside it.
     const h = Math.max(0.5, top - bottom)
-    const geometry = new THREE.BoxGeometry(w, h, d, 1, 1, 1)
+    const geometry = new THREE.BoxGeometry(x1 - x0, h, z1 - z0, 1, 1, 1)
     const position = geometry.attributes.position
     const bank = Math.min(3, h)
+    const sheer = fit.sheer || ''
+    const c = Math.cos(p.facing)
+    const sn = Math.sin(p.facing)
+    const world = (u, v) => [p.x + u * c + v * sn, p.z - u * sn + v * c]
+    const ground = ctx.terrain && ctx.terrain.ground
+    const batter = PAD_BATTER.has(p.site) && ground
+    // A batter pad's bank runs 1:2 from its top down to its bottom (the bottom 1.5 m under the lowest
+    // sample), but stops 0.5 m short of a road, a side road or its flat on that side.
+    const banks = { '+x': bank, '-x': bank, '+z': bank, '-z': bank }
+    if (batter) {
+      const want = 2 * h
+      const clear = (side, sx, sz) => {
+        const ends = side[1] === 'x' ? [[sx > 0 ? x1 : x0, z0], [sx > 0 ? x1 : x0, (z0 + z1) / 2], [sx > 0 ? x1 : x0, z1]] : [[x0, sz > 0 ? z1 : z0], [(x0 + x1) / 2, sz > 0 ? z1 : z0], [x1, sz > 0 ? z1 : z0]]
+        let room = want
+        for (const [u, v] of ends) {
+          for (let e = 0.5; e <= room; e += 0.5) {
+            const [wx, wz] = world(u + sx * e, v + sz * e)
+            const info = ground.sample(wx, wz, {})
+            if (info.road > 0.5 || info.spur || info.water) {
+              room = Math.max(0, e - 0.5)
+              break
+            }
+          }
+        }
+        return room
+      }
+      banks['+x'] = Math.min(want, Math.max(bank, clear('+x', 1, 0)))
+      banks['-x'] = Math.min(want, Math.max(bank, clear('-x', -1, 0)))
+      banks['+z'] = Math.min(want, Math.max(bank, clear('+z', 0, 1)))
+      banks['-z'] = Math.min(want, Math.max(bank, clear('-z', 0, -1)))
+    }
     for (let i = 0; i < position.count; i++) {
       if (position.getY(i) < 0) {
-        position.setX(i, position.getX(i) + Math.sign(position.getX(i)) * bank)
-        position.setZ(i, position.getZ(i) + Math.sign(position.getZ(i)) * bank)
+        const sx = Math.sign(position.getX(i))
+        const sz = Math.sign(position.getZ(i))
+        if (!sheer.includes(sx > 0 ? '+x' : '-x')) position.setX(i, position.getX(i) + sx * banks[sx > 0 ? '+x' : '-x'])
+        if (!sheer.includes(sz > 0 ? '+z' : '-z')) position.setZ(i, position.getZ(i) + sz * banks[sz > 0 ? '+z' : '-z'])
       }
     }
-    geometry.translate((lb.min.x + lb.max.x) / 2, top - h / 2, (lb.min.z + lb.max.z) / 2)
+    geometry.translate((x0 + x1) / 2, top - h / 2, (z0 + z1) / 2)
     geometry.computeVertexNormals()
     ctx.materials.tint(geometry, PAD_COLOURS[p.site] || '#d8c3a0')
+    if (batter) {
+      // the banks take the colour of the land just outside the top's edge (so a bank reads as that land
+      // carried down, not as the shore or the road its foot reaches toward); the top keeps the pad's
+      const normal = geometry.attributes.normal
+      const colour = geometry.attributes.color
+      const info = {}
+      const rgb = {}
+      for (let i = 0; i < position.count; i++) {
+        if (normal.getY(i) > 0.99) continue
+        const u = Math.min(x1 + 1, Math.max(x0 - 1, position.getX(i)))
+        const v = Math.min(z1 + 1, Math.max(z0 - 1, position.getZ(i)))
+        const [wx, wz] = world(u, v)
+        ground.sample(wx, wz, info)
+        ground.colour(wx, wz, info.y, 0, info, rgb)
+        colour.setXYZ(i, rgb.r, rgb.g, rgb.b)
+      }
+    }
     const mesh = new THREE.Mesh(geometry, ctx.materials.get('Matte'))
     mesh.name = `pad-${p.id}`
     mesh.position.set(p.x, 0, p.z)
@@ -582,6 +663,15 @@ export async function create(ctx) {
 
   const eye = new THREE.Vector3()
   let sinceCull = 0
+  // the road's stand-ins under model floors (roadmesh.js road-floor-<asset>): drawn while the model is not
+  const standIns = new Map()
+  let standInLooks = 0
+  function syncStandIns() {
+    for (const p of placements) {
+      const standIn = standIns.get(p.asset.name)
+      if (standIn) standIn.visible = !(p.model && p.model.visible)
+    }
+  }
 
   function update(dt) {
     if (queue.length) {
@@ -589,9 +679,11 @@ export async function create(ctx) {
       place(queue.shift())
     }
     flushHides()
+    syncStandIns()
     sinceCull += dt
     if (sinceCull < 0.5) return
     sinceCull = 0
+    if (!standIns.size && standInLooks++ < 20) scene.traverse(o => o.userData.floorOf && standIns.set(o.userData.floorOf, o))
     ctx.renderer.camera.getWorldPosition(eye)
     const range = DRAW_RANGE * (ctx.quality && ctx.quality.tier === 'low' ? 0.8 : 1)
     const near = new Set()
@@ -604,6 +696,7 @@ export async function create(ctx) {
       if (p.padMesh) p.padMesh.visible = visible
       if (visible) near.add(p.asset.pack)
     }
+    syncStandIns()
     if (packs) {
       for (const pack of new Set(placements.map(p => p.asset.pack))) {
         if (near.has(pack)) packs.retain(pack)
@@ -717,18 +810,32 @@ function buildPlacements(layout, road) {
     const n = Math.max(1, Math.round((to - from) / module))
     const step = (to - from) / n
     const width = piece.size[0]
+    /** Whether module k is left out (it stands within skipNear.r of the gate). */
+    const skipped = k => {
+      if (!spec.skipNear || k < 0 || k >= n) return false
+      const a = road.poseAt(from + k * step, offset)
+      const b = road.poseAt(from + (k + 1) * step, offset)
+      return Math.hypot((a.x + b.x) / 2 - spec.skipNear.x, (a.z + b.z) / 2 - spec.skipNear.z) < spec.skipNear.r
+    }
     for (let k = 0; k < n; k++) {
       const a = road.poseAt(from + k * step, offset)
       const b = road.poseAt(from + (k + 1) * step, offset)
       const x = (a.x + b.x) / 2
       const z = (a.z + b.z) / 2
-      if (spec.skipNear && Math.hypot(x - spec.skipNear.x, z - spec.skipNear.z) < spec.skipNear.r) continue
+      if (skipped(k)) continue
       const along = Math.atan2(b.x - a.x, b.z - a.z)
       const facing = along + (offset < 0 ? -Math.PI / 2 : Math.PI / 2)
       const chord = Math.hypot(b.x - a.x, b.z - a.z)
+      // beside a skipped module (the gate's gap) the module reaches `tuck` m into the gap at that end
+      const tuck = (spec.skipNear && spec.skipNear.tuck) || 0
+      const tuckA = tuck && skipped(k - 1) ? tuck : 0
+      const tuckB = tuck && skipped(k + 1) ? tuck : 0
+      const shift = (tuckB - tuckA) / 2
+      const ux = (b.x - a.x) / chord
+      const uz = (b.z - a.z) / chord
       out.push({
-        id: `${piece.id}-${k + 1}`, site: site.id, asset: spec.asset, x, z, facing, y: null, base: 0, sink: spec.sink, onto: null,
-        stretch: Math.max(1, (chord + 0.4) / width), hides: [piece.id, ...(spec.hides || [])], label: null, placed: false,
+        id: `${piece.id}-${k + 1}`, site: site.id, asset: spec.asset, x: x + ux * shift, z: z + uz * shift, facing, y: null, base: 0, sink: spec.sink, onto: null,
+        stretch: Math.max(1, (chord + 0.4 + tuckA + tuckB) / width), hides: [piece.id, ...(spec.hides || [])], label: null, placed: false,
       })
     }
   }

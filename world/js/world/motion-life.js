@@ -48,10 +48,30 @@ const BIG_ANIMALS = /^(HumpedCow|WaterBuffalo|Horse)/
 /** Dodge: the gap (metres) a person leaves between themself and the car's line, and how far ahead they look (s). */
 // calm: they see it coming early and step aside without a dash or a jump (the car also eases off, see yieldTo)
 const DODGE = { gap: 2.2, look: 1.8, lane: 2.2, pace: 1.7, back: 0.9, release: 7, passed: 4, hop: 0 }
+/**
+ * Room: the space people keep from the car's body (metres from the hull to a person's centre). They wait on their
+ * path rather than walk into it (wait), turn back after a while if it stays in the way (turn), and are eased out
+ * to `keep` if the car itself comes closer than that. The gap and the lane above are for the Runabout (half width
+ * 0.65 m) and grow with the hull of whatever is driven (the pickup is wider and longer).
+ */
+const ROOM = { wait: 1.5, turn: 1.4, keep: 0.85, push: 3.2, hullW: 0.65 }
+/**
+ * Room between people: no step (a walker's, a dodge or a keep-out) brings two people closer than `sep` (centre to
+ * centre); a walker who meets someone that way waits and turns back after `turn` s. A posed figure (a bystander:
+ * kite flyers, shoppers, a rigid figure with no legs to walk with) shifts its weight and steps back at no more than
+ * `pose` m/s, so it never glides; only the keep-out, when the car itself comes within ROOM.keep, is quicker.
+ */
+const CROWD = { sep: 0.6, turn: 1, pose: 0.3, reach: 36 }
+/** A walker's path keeps this far from where anyone else stands (centre to centre; path points 1 m apart, so nobody stands within 0.35 m of the line). */
+const PATH_ROOM = 0.6
 
 /**
  * Animal rules: [kind, model(s), from, to, per 100 m, [min, max] offset past the road edge, extras].
- * off is metres beyond the road edge (negative: into the carriageway).
+ * off is metres beyond the road edge, as drawn (negative: into the carriageway; `road` is the share of cows drawn in
+ * the lane). No animal is placed on a carriageway, the main road's or a side road's: its centre keeps its radius r
+ * (the body, and the guard's box for the big ones) clear of every kerb (`offRoad`). The draws themselves are kept,
+ * so every animal and walker planned after them keeps its seeded place: a group drawn on the road is moved straight
+ * out to the roadside, and one of a group that would still stand on it is left out (planFauna).
  */
 const RULES = [
   // India
@@ -115,6 +135,13 @@ export async function create(ctx) {
     const n = route.nearest(x, z)
     return Math.abs(n.offset) >= route.widthAt(n.s) / 2 + margin
   }
+  /** True when a body of radius r at (x, z) is clear of every carriageway: the main road and the side roads. */
+  const offRoad = (x, z, r) => {
+    if (!roadSafe(x, z, r)) return false
+    const ground = ctx.terrain && ctx.terrain.ground
+    const hit = ground && ground.spurAt ? ground.spurAt(x, z) : null
+    return !(hit && hit.line && hit.d < hit.half + r)
+  }
   const free = (x, z, r, footpath) => !excl.hit(x, z, r, IGNORE) && !wet(x, z) && (!footpath || roadSafe(x, z, 0.7))
   /** A straight line from (ax, az) to (bx, bz) free of anything, sampled every metre. */
   const lineFree = (ax, az, bx, bz, r, footpath) => {
@@ -125,6 +152,10 @@ export async function create(ctx) {
     }
     return true
   }
+
+  /** Walls, props, sites and water only: the other people are checked where they stand now (crowded below). */
+  const WALLS_ONLY = new Set([...IGNORE, 'person', 'fauna'])
+  const standable = (x, z) => !excl.hit(x, z, 0.3, WALLS_ONLY) && !wet(x, z)
 
   // ------------------------------------------------------------------------------------------ planning
   function planFauna(rng) {
@@ -141,7 +172,20 @@ export async function create(ctx) {
         const pose = route.poseAt(sS, side * Math.max(off, 0.5))
         if (barred(pose.x, pose.z)) continue
         const footpath = !spec.still && !spec.bird && rule.kind !== 'deer' && rule.kind !== 'horse'
-        if (!free(pose.x, pose.z, rule.r, false) || excl.hit(pose.x, pose.z, rule.r, new Set([...IGNORE, 'person', 'fauna']) )) continue
+        const roomFor = (x, z) => free(x, z, rule.r, false) && !excl.hit(x, z, rule.r, new Set([...IGNORE, 'person', 'fauna']))
+        if (!roomFor(pose.x, pose.z)) continue
+        // drawn on a carriageway (cows lay in the lane): the group moves straight out to the roadside, by (mx, mz),
+        // where there is room; else it is left out. Everything else below runs as drawn (see RULES)
+        let mx = 0
+        let mz = 0
+        let gone = false
+        if (!offRoad(pose.x, pose.z, rule.r)) {
+          const out = route.poseAt(sS, side * (half + rule.r + 0.2))
+          if (offRoad(out.x, out.z, rule.r) && roomFor(out.x, out.z) && !barred(out.x, out.z)) {
+            mx = out.x - pose.x
+            mz = out.z - pose.z
+          } else gone = true
+        }
         const count = rule.group ? rule.group[0] + Math.floor(rng() * (rule.group[1] - rule.group[0] + 1)) : 1
         const model = pick(rng, rule.models)
         const yawRoad = pose.heading + (rng() < 0.5 ? 0 : Math.PI)
@@ -151,14 +195,20 @@ export async function create(ctx) {
           const x = pose.x + Math.cos(ang) * spread
           const z = pose.z + Math.sin(ang) * spread
           if (i > 0 && (!free(x, z, rule.r * 0.6, false) || barred(x, z))) continue
+          // where it stands: as drawn, or moved out with its group; one still on a carriageway is left out (a
+          // ghost: its random numbers are drawn and its drawn spot kept all the same, see RULES)
+          const hx = x + mx
+          const hz = z + mz
+          const ghost = gone || !offRoad(hx, hz, rule.r)
           const yaw = rule.kind === 'cow' || rule.kind === 'buffalo' || rule.kind === 'horse' ? yawRoad + (rng() - 0.5) * 0.9 : rng() * TAU
           const rec = {
-            model, x, z, yaw, scale: 1, rank: rng() * 0.95, owner: 'fauna', collide: Boolean(inRoad && spec.still), sink: 0.03,
+            model, x: hx, z: hz, yaw, scale: 1, rank: rng() * 0.95, owner: 'fauna', collide: false, sink: 0.03,
             fauna: rule.kind,
           }
-          scatter.plan.add(rec)
+          if (!ghost) scatter.plan.add(rec)
           excl.circle(x, z, rule.r, 'fauna')
-          info.fauna[rule.kind] = (info.fauna[rule.kind] || 0) + 1
+          if (!ghost && (mx || mz)) excl.circle(hx, hz, rule.r, 'fauna')
+          if (!ghost) info.fauna[rule.kind] = (info.fauna[rule.kind] || 0) + 1
           if (reduced) continue
           if (spec.still) {
             const b = baseActor(rec, 'breather')
@@ -168,8 +218,8 @@ export async function create(ctx) {
           }
           const actor = makeAnimal(rec, rule, spec, rng, side, footpath)
           rec._a = actor
-          if (spec.bird) {
-            const twin = { model: TWIN[model], x, z, y: -500, yaw, scale: 1, rank: rec.rank, owner: 'fauna', collide: false, sink: 0, twinOf: rec }
+          if (spec.bird && !ghost) {
+            const twin = { model: TWIN[model], x: hx, z: hz, y: -500, yaw, scale: 1, rank: rec.rank, owner: 'fauna', collide: false, sink: 0, twinOf: rec }
             scatter.plan.add(twin)
             twin._a = actor
             info.twins++
@@ -243,10 +293,33 @@ export async function create(ctx) {
   function planWalkers(rng) {
     const chai = ctx.layout.sites.find(site => site.id === 'chai')
     const noBar = new Set([...IGNORE, 'person'])
+    // where everyone stands, so no path runs through someone standing (the walk-back only looks near the car)
+    const homes = new Map()
+    const cellOf = (x, z) => `${Math.floor(x / 4)},${Math.floor(z / 4)}`
+    for (const chunk of scatter.plan.chunks.values()) {
+      for (const rec of chunk.records) {
+        if (rec.owner !== 'person') continue
+        const k = cellOf(rec.x, rec.z)
+        if (!homes.has(k)) homes.set(k, [])
+        homes.get(k).push(rec)
+      }
+    }
+    const byOther = (self, x, z) => {
+      const i = Math.floor(x / 4)
+      const j = Math.floor(z / 4)
+      for (let di = -1; di <= 1; di++) {
+        for (let dj = -1; dj <= 1; dj++) {
+          for (const r of homes.get(`${i + di},${j + dj}`) || []) if (r !== self && Math.hypot(r.x - x, r.z - z) < PATH_ROOM) return true
+        }
+      }
+      return false
+    }
     for (const chunk of scatter.plan.chunks.values()) {
       for (const rec of chunk.records) {
         if (rec.owner !== 'person' || rec._a || !WALKER_MODELS.test(rec.model)) continue
         if ((rec.sink || 0) > 0.3 || rng() > WALK_SHARE) continue
+        // stepped out of a parked bus or barn (life.js): drawn inside it, where it never had a path, so it stands
+        if (rec.stepped) continue
         if (chai && Math.hypot(rec.x - chai.x, rec.z - chai.z) < 9) continue
         const near = route.nearest(rec.x, rec.z)
         // someone standing on the kerb walks just outside it (no more than half a metre from where they stood)
@@ -267,6 +340,19 @@ export async function create(ctx) {
         while (lo > -reach && okAt(lo - 1)) lo--
         while (hi < reach && okAt(hi + 1)) hi++
         if (hi - lo < 4) continue
+        const v = jog ? 2.3 : /^SchoolKids/.test(rec.model) ? 1.15 : /^SchoolRun/.test(rec.model) ? 1 : 0.85 + rng() * 0.35
+        const pause = 1.5 + rng() * 3
+        // the path ends short of anyone standing on it; one left too short stays standing. The extent above, and
+        // so every random draw, is as before, so no walker planned after this one changes
+        const roomAt = u => !byOther(rec, at(u).x, at(u).z)
+        if (!roomAt(0)) continue
+        let lo2 = 0
+        let hi2 = 0
+        while (lo2 > lo && roomAt(lo2 - 1)) lo2--
+        while (hi2 < hi && roomAt(hi2 + 1)) hi2++
+        if (hi2 - lo2 < 4) continue
+        lo = lo2
+        hi = hi2
         const pts = []
         for (let u = lo; u <= hi; u++) pts.push(at(u))
         const cum = [0]
@@ -275,8 +361,8 @@ export async function create(ctx) {
         a.pts = pts
         a.cum = cum
         a.len = cum[cum.length - 1]
-        a.v = jog ? 2.3 : /^SchoolKids/.test(rec.model) ? 1.15 : /^SchoolRun/.test(rec.model) ? 1 : 0.85 + rng() * 0.35
-        a.pause = 1.5 + rng() * 3
+        a.v = v
+        a.pause = pause
         a.jog = jog
         a.tw = (-lo) / a.v // the clock starts with the figure at its home
         a.back = 0
@@ -420,13 +506,26 @@ export async function create(ctx) {
   // ------------------------------------------------------------------------------------------ driving
   const eye = new THREE.Vector3()
   let pidCount = 0
-  const car = { x: 1e9, z: 1e9, sp: 0, vx: 0, vz: 0, hx: 0, hz: 1, on: false }
+  // bw, bl: half width and half length of the car's body, bc: its centre ahead of the car's origin
+  const car = { x: 1e9, z: 1e9, sp: 0, vx: 0, vz: 0, hx: 0, hz: 1, on: false, bw: ROOM.hullW, bl: 1.33, bc: 0 }
   const _m = new THREE.Matrix4()
   const _q = new THREE.Quaternion()
   const _e = new THREE.Euler(0, 0, 0, 'YXZ')
   const _p = new THREE.Vector3()
   const _s = new THREE.Vector3()
   let active = []
+  /** The people near the car this frame (walkers and bystanders), for the room between people. */
+  const crowd = []
+  let crowdStamp = 0
+  /** Someone other than `self` stands within `sep` of (x, z); with (fx, fz): and (x, z) is closer to them than (fx, fz) is. */
+  function crowded(self, x, z, fx, fz) {
+    for (const b of crowd) {
+      if (b === self) continue
+      const d = Math.hypot(x - b.out.x, z - b.out.z)
+      if (d < CROWD.sep && (fx === undefined || d < Math.hypot(fx - b.out.x, fz - b.out.z) - 1e-4)) return true
+    }
+    return false
+  }
   let scanT = 1
   let clock = 0
   let yTick = 0
@@ -501,22 +600,34 @@ export async function create(ctx) {
       const dir = car.sp > 0.5 ? Math.sign(car.vx * ux + car.vz * uz) || 1 : 1
       const ahead = (rx * ux + rz * uz) * dir
       const side = rx * uz - rz * ux
-      const reach = 3.2 + car.sp * DODGE.look
-      const inLane = ahead > -2.2 && ahead < reach && Math.abs(side) < DODGE.lane
+      const grow = car.bw - ROOM.hullW // a wider car clears a wider lane
+      const reach = car.bl + 1.9 + car.sp * DODGE.look
+      const inLane = ahead > -(car.bl + 0.9) && ahead < reach && Math.abs(side) < DODGE.lane + grow
       if (inLane) {
-        // keep the side they are on; if that way is blocked (a wall, the water), go the other way across
-        const sgn = a.dside ?? (side >= 0 ? 1 : -1)
-        let need = (DODGE.gap - Math.abs(side)) * sgn
-        if (a.dside === undefined && !free(px + uz * need, pz - ux * need, 0.3, false)) {
-          const other = -(DODGE.gap + Math.abs(side)) * sgn
-          if (free(px + uz * other, pz - ux * other, 0.3, false)) {
-            need = other
-            a.dside = -sgn
-          }
+        // step away from the road (the way from the centre line to them, found once), never toward the carriageway
+        // or across the car's path, as far as is needed to clear it and there is room (a wall, the water); someone
+        // with no room stays put and waits (driveWalker), and the car eases off (yieldTo)
+        if (a.dside === undefined) {
+          const n = route.nearest(px, pz)
+          const c = route.poseAt(n.s, 0)
+          const l = Math.hypot(px - c.x, pz - c.z) || 1
+          a.dside = 1
+          a.dox = (px - c.x) / l
+          a.doz = (pz - c.z) / l
+          // how far out there is room: 1.2 m, else half of it, else none
+          a.droom = free(px + a.dox * 1.2, pz + a.doz * 1.2, 0.3, false) ? 1.2 : free(px + a.dox * 0.6, pz + a.doz * 0.6, 0.3, false) ? 0.6 : 0
         }
-        if (a.dside === undefined) a.dside = need >= 0 ? sgn : -sgn
-        a.dtx = uz * need
-        a.dtz = -ux * need
+        let need = Math.min(a.droom, Math.max(0, DODGE.gap + grow - Math.abs(side)))
+        // the car may be further out than they are (on the footpath, a plaza, another branch of the road): then
+        // "away from the road" is toward the car, so they wait where they are instead
+        if (need > 0) {
+          const g0 = hullGap(px, pz)[0]
+          if (hullGap(px + a.dox * need, pz + a.doz * need)[0] < g0) need = 0
+        }
+        // nor into someone else: then they wait where they are too
+        if (need > 0 && crowded(a, px + a.dox * need, pz + a.doz * need, px, pz)) need = 0
+        a.dtx = a.dox * need
+        a.dtz = a.doz * need
         a.dnear = true
       } else if (a.dnear && (dist > DODGE.release + car.sp * 0.5 || (ahead < -DODGE.passed && car.sp > 1))) {
         // let go only when the car is well away, or has clearly gone past and is driving off
@@ -551,6 +662,116 @@ export async function create(ctx) {
     return [a.dx, a.dz, 0]
   }
 
+  /** How far (x, z) is from the car's body, and the way out of it: [gap, nx, nz] (0 and the shortest way out inside it). */
+  const _gap = [0, 0, 0]
+  function hullGap(x, z) {
+    const rx = x - car.x
+    const rz = z - car.z
+    const side = rx * car.hz - rz * car.hx
+    const fwd = rx * car.hx + rz * car.hz - car.bc
+    const ds = Math.abs(side) - car.bw
+    const df = Math.abs(fwd) - car.bl
+    let ns = 0
+    let nf = 0
+    let gap = 0
+    if (ds > 0 || df > 0) {
+      const es = Math.max(ds, 0)
+      const ef = Math.max(df, 0)
+      gap = Math.hypot(es, ef)
+      ns = (es / gap) * Math.sign(side)
+      nf = (ef / gap) * Math.sign(fwd)
+    } else if (ds > df) ns = Math.sign(side) || 1
+    else nf = Math.sign(fwd) || 1
+    _gap[0] = gap
+    // back to the world: the car's right is (hz, -hx) in the sense of `side`, its forward (hx, hz)
+    _gap[1] = ns * car.hz + nf * car.hx
+    _gap[2] = -ns * car.hx + nf * car.hz
+    return _gap
+  }
+
+  /**
+   * Keep-out: a person the car itself comes closer to than ROOM.keep is eased out of its way, quickly but at a
+   * stepping pace (no snap), measured from where they would stand without it, so it never builds up.
+   */
+  function keepOut(a, dt, x, z) {
+    let wx = 0
+    let wz = 0
+    if (car.on && Math.abs(x - car.x) < 8 && Math.abs(z - car.z) < 8) {
+      const [gap, nx, nz] = hullGap(x, z)
+      if (gap < ROOM.keep) {
+        const need = ROOM.keep - gap
+        wx = nx * need
+        wz = nz * need
+        // never into a wall or another person: if the shortest way out is taken, the next shortest round the
+        // car's body that has room (kept while it lasts, so the way does not flip from frame to frame)
+        const way = keepWay(a, x, z, wx, wz)
+        wx = way[0]
+        wz = way[1]
+      } else a.kway = undefined
+    } else a.kway = undefined
+    const k = Math.min(1, dt * 8)
+    let kx = (a.kx || 0) + (wx - (a.kx || 0)) * k
+    let kz = (a.kz || 0) + (wz - (a.kz || 0)) * k
+    const l = Math.hypot(kx - (a.kx || 0), kz - (a.kz || 0))
+    const top = ROOM.push * dt
+    if (l > top) {
+      kx = (a.kx || 0) + ((kx - (a.kx || 0)) / l) * top
+      kz = (a.kz || 0) + ((kz - (a.kz || 0)) / l) * top
+    }
+    a.kx = kx
+    a.kz = kz
+    return [x + kx, z + kz]
+  }
+
+  /**
+   * The keep-out's way out for a person at (x, z): [dx, dz]. Way 0 is the shortest one (sx, sz); ways 1-4 leave
+   * the body by its right, left, front and back to ROOM.keep beyond it, of which only their own side, the back and
+   * (car standing or reversing) the front are tried. The first with room, in order of length (the one already
+   * taken first); if none has room, the shortest (better beside a wall than inside the car).
+   */
+  const _ways = [[0, 0, 0, 0], [1, 0, 0, 0], [2, 0, 0, 0], [3, 0, 0, 0], [4, 0, 0, 0]]
+  const _way = [0, 0]
+  function keepWay(a, x, z, sx, sz) {
+    const rx = x - car.x
+    const rz = z - car.z
+    const side = rx * car.hz - rz * car.hx
+    const fwd = rx * car.hx + rz * car.hz - car.bc
+    const rgt = [car.hz, -car.hx]
+    const ahd = [car.hx, car.hz]
+    const set = (w, len, ux, uz) => {
+      w[1] = len
+      w[2] = ux * len
+      w[3] = uz * len
+    }
+    set(_ways[0], Math.hypot(sx, sz), 1, 0)
+    _ways[0][2] = sx
+    _ways[0][3] = sz
+    set(_ways[1], car.bw + ROOM.keep - side, rgt[0], rgt[1])
+    set(_ways[2], car.bw + ROOM.keep + side, -rgt[0], -rgt[1])
+    set(_ways[3], car.bl + ROOM.keep - fwd, ahd[0], ahd[1])
+    set(_ways[4], car.bl + ROOM.keep + fwd, -ahd[0], -ahd[1])
+    // only out by their own side or behind the car: never across its body to the far side, and never ahead of it
+    // along its side while it drives forward (the front only while it stands or reverses)
+    const own = side >= 0 ? 1 : 2
+    const ahead = car.vx * car.hx + car.vz * car.hz > 0.3
+    const order = _ways.filter(w => w[0] === 0 || (w[1] > 0 && (w[0] === own || w[0] === 4 || (w[0] === 3 && !ahead)))).sort((p, q) => (q[0] === a.kway) - (p[0] === a.kway) || p[1] - q[1])
+    let pick = _ways[0]
+    // a wall only counts if they are clear of it now (people stand close to walls), a person if they come closer
+    const clear = standable(x, z)
+    for (const w of order) {
+      const tx = x + w[2]
+      const tz = z + w[3]
+      if ((!clear || standable(tx, tz)) && !crowded(a, tx, tz, x, z)) {
+        pick = w
+        break
+      }
+    }
+    a.kway = pick[0]
+    _way[0] = pick[2]
+    _way[1] = pick[3]
+    return _way
+  }
+
   // ---- people on a path, and bystanders
   function pathAt(a, q) {
     const cum = a.cum
@@ -568,12 +789,46 @@ export async function create(ctx) {
     const o = a.out
     const L = a.len
     const leg = L / a.v
-    // a walker keeps walking: the car is the car's business, they only step aside
-    a.tw += dt
     const cycle = 2 * (leg + a.pause)
-    const c = ((a.tw % cycle) + cycle) % cycle
     // eased legs: the figure starts and ends each leg slowly (blend of linear and smoothstep), no constant-speed drift
     const ease = u => lerp(u, u * u * (3 - 2 * u), 0.7)
+    // a walker keeps walking, but never into the car: where the next step would take them closer to its body than
+    // ROOM.wait they stop and wait; if it is still in the way after ROOM.turn seconds they turn and walk back
+    const qAt = tw => {
+      const cc = ((tw % cycle) + cycle) % cycle
+      return cc < leg ? ease(cc / leg) * L : cc < leg + a.pause ? L : cc < 2 * leg + a.pause ? L - ease((cc - leg - a.pause) / leg) * L : 0
+    }
+    let held = false
+    let byPeople = false
+    const nearCar = car.on && d < 14 + car.sp
+    if (nearCar || a.crowd === crowdStamp) {
+      const [x0, z0] = pathAt(a, qAt(a.tw))
+      const [x1, z1] = pathAt(a, qAt(a.tw + dt))
+      if (nearCar) {
+        const g0 = hullGap(x0, z0)[0]
+        const g1 = hullGap(x1, z1)[0]
+        held = g1 < ROOM.wait + car.sp * 0.15 && g1 < g0 - 1e-4
+      }
+      // nor into another person near the car (someone waiting for it, or stepping aside): wait, and soon turn back
+      if (!held && a.crowd === crowdStamp) {
+        const sx = a.out.x
+        const sz = a.out.z
+        byPeople = held = crowded(a, sx + x1 - x0, sz + z1 - z0, sx, sz)
+      }
+    }
+    if (held) {
+      a.held = (a.held || 0) + dt
+      if (a.held > (byPeople ? CROWD.turn : ROOM.turn)) {
+        // walk back the way they came: the mirror of this moment in the cycle has the same spot, the other way
+        const c0 = ((a.tw % cycle) + cycle) % cycle
+        if (c0 < leg || (c0 > leg + a.pause && c0 < 2 * leg + a.pause)) a.tw += 2 * leg + a.pause - 2 * c0
+        a.held = 0
+      }
+    } else {
+      a.held = Math.max(0, (a.held || 0) - dt)
+      a.tw += dt
+    }
+    const c = ((a.tw % cycle) + cycle) % cycle
     let q
     let dir
     let walking = true
@@ -604,8 +859,7 @@ export async function create(ctx) {
     const q2 = clamp(q + a.back, 0, L)
     const [px0, pz0] = pathAt(a, q2)
     const [ddx, ddz, hop] = dodge(a, dt, px0, pz0)
-    const bx = px0 + ddx
-    const bz = pz0 + ddz
+    const [bx, bz] = keepOut(a, dt, px0 + ddx, pz0 + ddz)
     a.x = bx
     a.z = bz
     // the stride phase follows the ground covered (one step per 0.62 m, 1.1 m when jogging), so the rock never slides
@@ -645,14 +899,27 @@ export async function create(ctx) {
     const step = clamp(0.35 * a.alert + Math.max(0, 2.4 - d) * 0.45, 0, 0.8)
     a.sx = (a.sx || 0) + (away[0] * step - (a.sx || 0)) * Math.min(1, dt * 2.6)
     a.sz = (a.sz || 0) + (away[1] * step - (a.sz || 0)) * Math.min(1, dt * 2.6)
-    const moved = Math.hypot(a.sx - (a.psx || 0), a.sz - (a.psz || 0))
-    a.psx = a.sx
-    a.psz = a.sz
+    const [ddx, ddz, hop] = dodge(a, dt, a.rec.x + a.sx, a.rec.z + a.sz)
+    // the step back and the step aside together, at a posed figure's pace (CROWD.pose): no glide, nor into someone
+    a.wx = a.wx || 0
+    a.wz = a.wz || 0
+    const ex = a.sx + ddx - a.wx
+    const ez = a.sz + ddz - a.wz
+    const el = Math.hypot(ex, ez)
+    const top = CROWD.pose * dt
+    const f = el > top ? top / el : 1
+    if (!crowded(a, a.rec.x + a.wx + ex * f, a.rec.z + a.wz + ez * f, a.rec.x + a.wx, a.rec.z + a.wz)) {
+      a.wx += ex * f
+      a.wz += ez * f
+    }
+    const moved = Math.hypot(a.wx - (a.psx || 0), a.wz - (a.psz || 0))
+    a.psx = a.wx
+    a.psz = a.wz
     a.step = (a.step || 0) + (moved * Math.PI) / 0.5
     const gait = clamp(moved / Math.max(dt, 1e-3) / 0.8, 0, 1)
-    const [ddx, ddz, hop] = dodge(a, dt, a.rec.x + a.sx, a.rec.z + a.sz)
-    o.x = a.rec.x + a.sx + ddx
-    o.z = a.rec.z + a.sz + ddz
+    const [kx, kz] = keepOut(a, dt, a.rec.x + a.wx, a.rec.z + a.wz)
+    o.x = kx
+    o.z = kz
     o.yaw = a.yaw
     o.dy = Math.abs(Math.sin(a.step)) * 0.015 * gait + hop
     o.roll = Math.sin(a.t * 0.55 * a.tempo + a.ph) * 0.012 * (1 - gait) + bank(a, dt, 0.04)
@@ -971,14 +1238,14 @@ export async function create(ctx) {
     if (v && !v.parked && car.on) {
       const fx = Math.sin(v.heading)
       const fz = Math.cos(v.heading)
-      const reach = 3.2 + Math.max(0, v.speed) * 0.9
+      const reach = car.bl + 1.9 + Math.max(0, v.speed) * 0.9
       for (const a of active) {
         if ((a.kind !== 'walker' && a.kind !== 'person') || !a.inst) continue
         const rx = a.out.x - car.x
         const rz = a.out.z - car.z
         const ahead = rx * fx + rz * fz
         const side = rx * fz - rz * fx
-        if (ahead > 0.4 && ahead < reach && Math.abs(side) < 1.05) want = Math.max(want, clamp(1.15 - ahead / reach, 0, 1))
+        if (ahead > 0.4 && ahead < reach && Math.abs(side) < car.bw + 0.4) want = Math.max(want, clamp(1.15 - ahead / reach, 0, 1))
       }
     }
     yieldAmount += (want - yieldAmount) * Math.min(1, dt * 12)
@@ -1000,11 +1267,27 @@ export async function create(ctx) {
       car.hx = Math.sin(v.heading || 0)
       car.hz = Math.cos(v.heading || 0)
       car.on = true
+      const hull = v.rig && v.rig.dims && v.rig.dims.body
+      if (hull) {
+        car.bw = hull.half.x
+        car.bl = hull.half.z
+        car.bc = hull.centre.z
+      }
     }
     scanT += dt
     if (scanT > SCAN_EVERY) {
       scanT = 0
       scan()
+    }
+    crowd.length = 0
+    crowdStamp++
+    if (car.on) {
+      for (const a of active) {
+        if ((a.kind === 'walker' || a.kind === 'person') && a.inst && Math.abs(a.out.x - car.x) < CROWD.reach && Math.abs(a.out.z - car.z) < CROWD.reach) {
+          crowd.push(a)
+          a.crowd = crowdStamp
+        }
+      }
     }
     for (const a of active) {
       // a teleport unloads chunks between scans; writing a released instance throws and would stop all motion

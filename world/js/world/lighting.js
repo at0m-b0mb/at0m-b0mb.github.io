@@ -24,6 +24,7 @@ const RADIUS_STEP = 10
 const VIEW_REACH = 0.8
 const LEAD = 0.35
 const FOG_FULL_BELOW = 40
+/** three's stock PCF disc radius, in texels. core/renderer.js puts a fixed 5x5 tent in its place, which does not read it. */
 const SHADOW_SOFTNESS = 1.6
 const DEPTH_BIAS_METRES = 0.03
 const NORMAL_BIAS_TEXELS = 1.5

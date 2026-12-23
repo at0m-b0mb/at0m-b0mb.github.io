@@ -1,6 +1,6 @@
 /**
  * What fills the land between and behind the towns: farms and crop fields, a few
- * village corners, roadside stops, power lines, parked cars and a skyline behind
+ * village corners, roadside stops, power lines and a skyline behind
  * the front rows. Everything goes through the scatter engine, so it adds no draw
  * calls of its own; it runs after the street buildings (10, 20, 22) and before
  * the trees (30), which then keep out of the fields and yards.
@@ -18,6 +18,8 @@ const HARD = new Set(['tree', 'tree-crown', 'plant'])
 const WAREHOUSES = ['A', 'B', 'C', 'D', 'E', 'F'].map(k => 'BrickWarehouse' + k)
 const TOWERS = ['A', 'B', 'C', 'D', 'E', 'F'].map(k => 'MidriseBlock' + k)
 const CARS = ['Hatchback01', 'Hatchback02', 'Hatchback03', 'Hatchback04']
+/** Solids with no skirt below their floor: they keep to gentler ground and sit part way up the fall (F061). */
+const SKIRTLESS = new Set(['Silo', 'BillboardUS', 'VillageTank', 'Tubewell', 'VillageHut', 'BrickKiln', 'WaterTower', 'Fountain', 'Statue', 'FoodTruckRed', 'FoodTruckTeal', 'TourBus', 'PicnicTable', 'BusStop'])
 
 /** Clusters: [model, along (m), dist (m), turn (rad)] around one s on one side. */
 const VILLAGE = [
@@ -39,6 +41,7 @@ export async function create(ctx) {
   const placed = {}
   const near = {}
   let floor = 0 // the lowest ground under the last footprint that fitted
+  let ceiling = 0 // and the highest
 
   /** True when a footprint stays dry, level, off the road and clear of what is already there. */
   function fits(x, z, yaw, hw, hd, gap, level) {
@@ -64,6 +67,7 @@ export async function create(ctx) {
       }
     }
     floor = low
+    ceiling = high
     return high - low <= level
   }
 
@@ -74,22 +78,73 @@ export async function create(ctx) {
     const hd = (m.box.max.z - m.box.min.z) / 2
     const pose = route.poseAt(s, side * (dist + hd))
     const yaw = pose.heading + (side < 0 ? -HALF_PI : HALF_PI) + turn
-    if (!fits(pose.x, pose.z, yaw, hw, hd, gap, level)) return null
-    // On a slope, sit on the lowest corner and let the hill take the rest: nothing may float.
-    const y = floor
+    // a skirtless solid wants gentler ground; where there is none (the farm's silo, the billboards) it takes the
+    // ground the caller allows and sits on its lowest corner, as before
+    let bare = solid && SKIRTLESS.has(model)
+    if (bare && level > 0.45 && !fits(pose.x, pose.z, yaw, hw, hd, gap, 0.45)) bare = false
+    if (!fits(pose.x, pose.z, yaw, hw, hd, gap, bare ? Math.min(level, 0.45) : level)) return null
+    // On a slope: a model with a skirt (the street blocks' 1.5 m) sits as high as its skirt still reaches the
+    // lowest corner, up to the highest ground less 0.1 (WAREHOUSE NO. 7's arches stood in the lawn, F061); one
+    // with none sits 0.3 of the way up the fall, but never more than its sink less 0.03, so its lowest corner
+    // stays in the ground.
+    // Fields and the rest sit on the lowest corner and let the hill take the rest: nothing may float.
+    const skirt = -m.box.min.y
+    const y = !solid ? floor : skirt >= 0.3 ? Math.max(floor, Math.min(ceiling - 0.1, floor + skirt - 0.1)) : bare ? floor + Math.min((ceiling - floor) * 0.3, sink - 0.03) : floor
     const record = scatter.plan.add({ model, x: pose.x, y, z: pose.z, yaw, tint, rank, owner: 'country', sink })
     excl.obb(pose.x, pose.z, yaw, hw, hd, solid ? 'building' : 'field')
     placed[model] = (placed[model] || 0) + 1
     return record
   }
 
-  /** Something strung over the road: centred on it, its 10 m stretched to clear both kerbs. */
+  // The side roads' own centre lines (beyond the main carriageway), every half metre: [x, z, half width, ...].
+  let spurPoints = null
+  function sideRoads() {
+    spurPoints = []
+    const at = {}
+    for (const line of (terrain.ground && terrain.ground.spurs) || []) {
+      if (line.disc || !line.xs || !line.zs) continue
+      const { xs, zs } = line
+      for (let i = 0; i < xs.length; i++) {
+        const n = i < xs.length - 1 ? Math.max(1, Math.ceil(Math.hypot(xs[i + 1] - xs[i], zs[i + 1] - zs[i]) / 0.5)) : 1
+        for (let k = 0; k < n; k++) {
+          const x = i < xs.length - 1 ? xs[i] + ((xs[i + 1] - xs[i]) * k) / n : xs[i]
+          const z = i < xs.length - 1 ? zs[i] + ((zs[i + 1] - zs[i]) * k) / n : zs[i]
+          route.nearest(x, z, at)
+          if (at.distance > route.widthAt(at.s) / 2) spurPoints.push(x, z, line.half)
+        }
+      }
+    }
+  }
+  /** A pole here keeps a side road's carriageway, the kerb return of its mouth (3.5 m) and a metre more clear. */
+  function clearOfSideRoads(x, z) {
+    if (!spurPoints) sideRoads()
+    for (let i = 0; i < spurPoints.length; i += 3) {
+      const dx = spurPoints[i] - x
+      const dz = spurPoints[i + 1] - z
+      if (Math.abs(dx) < 12 && Math.abs(dz) < 12 && Math.hypot(dx, dz) < spurPoints[i + 2] + 4.5) return false
+    }
+    return true
+  }
+
+  /**
+   * Something strung over the road: centred on it, its 10 m stretched to clear both kerbs. Its poles stand
+   * 1.3 m out from the kerbs; where one would stand in a side road's mouth (the bunting at s 64 stood in the
+   * ring lane's) it slides along the road, up to 12 m, or is left out.
+   */
   function over(model, s) {
     if (!scatter.model(model)) return
-    const pose = route.poseAt(s, 0)
-    const width = route.widthAt(s) + 2.6
-    scatter.plan.add({ model, x: pose.x, y: terrain.heightAt(pose.x, pose.z), z: pose.z, yaw: pose.heading, sx: width / 10, rank: 0, owner: 'country', sink: 0.05 })
-    placed[model] = (placed[model] || 0) + 1
+    for (const ds of [0, 4, -4, 8, -8, 12, -12]) {
+      const at = s + ds
+      if (at < 0 || at > route.length) continue
+      const width = route.widthAt(at) + 2.6
+      const left = route.poseAt(at, -width / 2)
+      const right = route.poseAt(at, width / 2)
+      if (!clearOfSideRoads(left.x, left.z) || !clearOfSideRoads(right.x, right.z)) continue
+      const pose = route.poseAt(at, 0)
+      scatter.plan.add({ model, x: pose.x, y: terrain.heightAt(pose.x, pose.z), z: pose.z, yaw: pose.heading, sx: width / 10, rank: 0, owner: 'country', sink: 0.05 })
+      placed[model] = (placed[model] || 0) + 1
+      return
+    }
   }
 
   /** High in the sky, well off the road. */
@@ -123,7 +178,10 @@ export async function create(ctx) {
         const turn = rng() * 6.28
         const rank = rng() * 0.9
         const k = rng()
-        small(kind, at, side, dist, 0.45, { turn, rank, gap: 0.9, scale: /^Wildflowers/.test(kind) ? 0.9 + k * 0.4 : 1.6 + k * 1.2 })
+        // beyond the footpath strip (the road's half width + 2.5 m, ground.js paints it to + 3): on the parkway,
+        // 3.5 m to a side, 4.2 m from the centre line was the footpath (F068)
+        const out = Math.max(dist, route.widthAt(at) / 2 + 2.6)
+        small(kind, at, side, out, 0.45, { turn, rank, gap: 0.9, scale: /^Wildflowers/.test(kind) ? 0.9 + k * 0.4 : 1.6 + k * 1.2 })
       }
     }
   }
@@ -169,17 +227,16 @@ export async function create(ctx) {
     for (let s = from; s < to; s += step) put(model, s, side, dist, options)
   }
 
-  /** Cars left at the kerb: along the road, a little out of square. */
-  function parked(rng, from, to, step) {
+  /**
+   * No cars park at a kerb (F064): at the main road's kerb they stood on the footpath, and the campus loop is too
+   * narrow to hold one out of its lane. They come back with lay-bys drawn into the road. Until then this draws
+   * the random numbers the old kerb parking drew, so every field and stop placed after it lands where it did.
+   */
+  function parkedDraws(rng, from, to, step) {
     for (let s = from + rng() * 12; s < to; s += step * (0.7 + rng() * 0.6)) {
-      const side = rng() < 0.5 ? -1 : 1
-      const pose = route.poseAt(s, side * (route.widthAt(s) / 2 + 1.75))
-      const yaw = pose.heading + (side < 0 ? Math.PI : 0) + (rng() - 0.5) * 0.08
-      const model = CARS[Math.floor(rng() * CARS.length)]
-      if (!scatter.model(model) || !fits(pose.x, pose.z, yaw, 0.95, 1.9, 0.6, 0.3)) continue
-      scatter.plan.add({ model, x: pose.x, z: pose.z, yaw, rank: 0.1, owner: 'country', sink: 0.03 })
-      excl.obb(pose.x, pose.z, yaw, 0.95, 1.9, 'building')
-      placed[model] = (placed[model] || 0) + 1
+      rng() // side
+      rng() // yaw
+      void CARS[Math.floor(rng() * CARS.length)]
     }
   }
 
@@ -241,15 +298,12 @@ export async function create(ctx) {
     skyline(rng, 2480, 2670, 1, WAREHOUSES, 30, 30)
     for (const [s, side] of [[1900, 1], [2320, -1], [2500, 1], [2620, -1], [2760, 1]]) put('WaterTower', s, side, 22, { level: 1.5 })
 
-    // ---- America: stops, parked cars, then the farm on the hill past the campus quad
+    // ---- America: stops, then the farm on the hill past the campus quad
     for (const [s, side] of [[1835, 1], [2290, 1], [2580, -1], [2720, -1], [2960, 1], [3200, -1]]) put('BusStop', s, side, 6.2)
     // on the harbour lawn past Wall Street, on the outside of the bend, so the approach sees its front and sign
     put('Diner', 1923, 1, 11)
     for (const [s, side] of [[1945, 1], [2850, -1], [3005, 1]]) put('BillboardUS', s, side, 9, { turn: side * 0.45, level: 1.2 })
-    parked(rng, 2262, 2450, 34)
-    parked(rng, 2462, 2675, 22)
-    parked(rng, 2690, 2830, 38)
-    parked(rng, 2850, 3030, 55)
+    for (const [from, to, step] of [[2262, 2450, 34], [2462, 2675, 22], [2690, 2830, 38], [2850, 3030, 55]]) parkedDraws(rng, from, to, step)
     // the open hilltop on the outside of the bend past the campus quad: the suburb lots hold the parkway's left side
     const farm = firstFit('Barn', [2792, 2794], -1, 19, 1.4)
     if (farm !== null) {

@@ -6,8 +6,9 @@
  * its own copy when chunks is not loaded): the `delhi` mood eases into the
  * `baltimore` mood by the channels light, sky, fog and grade; the river mist
  * and the sea haze add fog; Times Square leans 12 percent toward `dusk`, and
- * the last 350 m of the Mall lean up to 60 percent toward the finale, a low
- * warm sun from the west with the moon rising behind the Capitol.
+ * the last 350 m of the Mall lean up to 60 percent toward the finale's warm
+ * evening colours, with the moon rising behind the Capitol. The sun's direction
+ * keeps its own slow schedule (SUN_TURN, SUN_FINALE), so no shadow crawls.
  * 'mood:change' { name, mood, t } is emitted when the blend has moved by more
  * than 1 percent, at most twice a second; lighting.js reads ctx.mood every frame.
  *
@@ -34,7 +35,7 @@ const CLOUD_COUNT = 14
 const EMIT_EVERY = 0.5
 const EMIT_DELTA = 0.01
 
-/** The finale (plan 3.1 `finale`): the golden hour on the Mall, a low summer-evening sun from the west-north-west, so the Capitol's north front catches it. */
+/** The finale (plan 3.1 `finale`): the golden hour on the Mall. Its colours lean in fully; its sun, low from the west-north-west, only by SUN_FINALE.lean. */
 const FINALE = {
   sunDir: [-0.8, 0.3, -0.4],
   sunColor: '#ffc08a',
@@ -49,6 +50,16 @@ const FINALE = {
   gradeGain: [1.05, 1.0, 0.94],
   gradeSaturation: 1.05,
 }
+/**
+ * The sun's own turn along the road. Every turn of the sun turns the shadow map's texel grid, so every
+ * shadow edge near the car resamples: kept under 0.01 degrees per metre of road (0.0086 at the steepest),
+ * the drive never shows it. The colours keep their channels and leans; only the direction is spread:
+ * Delhi's sun eases into Baltimore's over SUN_TURN (plain road distance, not the noisy blend parameter),
+ * and from SUN_FINALE.a it leans a little toward the finale's low western sun, all the way to the Capitol.
+ * The Times Square and finale leans carry colour and light, not direction.
+ */
+const SUN_TURN = { a: 800, b: 2300 }
+const SUN_FINALE = { a: 2300, b: 3430, lean: 0.15 }
 /** The moon rises behind the Capitol: south and a little east of the Mall, low. */
 const MOON_DIR = new THREE.Vector3(0.28, 0.1, 0.95).normalize()
 const MOON_RISE = 0.22
@@ -133,6 +144,8 @@ export async function create(ctx) {
   dome.frustumCulled = false
   const sky = new THREE.Group()
   sky.name = 'sky'
+  // Always far away: renderer.fitDepth() does not count it as something near the camera.
+  sky.userData.noDepthFit = true
   sky.add(dome)
   scene.add(sky)
 
@@ -278,7 +291,9 @@ export async function create(ctx) {
     const w = r.w
     const a = ends.delhi
     const b = ends.baltimore
-    mood.sunDir.copy(a.sunDir).lerp(b.sunDir, w.light)
+    const sunS = Number.isFinite(r.s) ? r.s : r.sEff
+    mood.sunDir.copy(a.sunDir).lerp(b.sunDir, smoothstep(SUN_TURN.a, SUN_TURN.b, sunS))
+    mood.sunDir.lerp(ends.finale.sunDir, SUN_FINALE.lean * smoothstep(SUN_FINALE.a, SUN_FINALE.b, sunS))
     mood.sunColor.copy(a.sunColor).lerp(b.sunColor, w.light)
     mood.sunIntensity = lerp(a.sunIntensity, b.sunIntensity, w.light)
     mood.skyZenith.copy(a.skyZenith).lerp(b.skyZenith, w.sky)
@@ -291,9 +306,9 @@ export async function create(ctx) {
     for (let k = 0; k < 3; k++) mood.gradeGain[k] = lerp(a.gradeGain[k], b.gradeGain[k], w.grade)
     mood.gradeSaturation = lerp(a.gradeSaturation, b.gradeSaturation, w.grade)
     mood.cloud = lerp(0.15, 0.35, w.sky)
-    // the two local leans
-    lean(ends.dusk, (w.glow || 0) * ctx.layout.blend.glow.lean)
-    lean(ends.finale, (w.finale || 0) * ctx.layout.blend.finale.lean)
+    // the two local leans: colour and light only, the sun's direction keeps its slow turn above
+    lean(ends.dusk, (w.glow || 0) * ctx.layout.blend.glow.lean, false)
+    lean(ends.finale, (w.finale || 0) * ctx.layout.blend.finale.lean, false)
     mood.fogDensity += r.fogExtra || 0
     mood.moon = smoothstep(0.25, 0.9, w.finale || 0)
     if (hold.weight > 0) lean(hold.mood, hold.weight)
@@ -301,9 +316,9 @@ export async function create(ctx) {
     mood.name = hold.weight > 0.5 ? hold.name : w.light < 0.5 ? 'delhi' : w.finale > 0.5 ? 'finale' : 'baltimore'
   }
 
-  function lean(target, t) {
+  function lean(target, t, turnSun = true) {
     if (t <= 0) return
-    mood.sunDir.lerp(target.sunDir, t)
+    if (turnSun) mood.sunDir.lerp(target.sunDir, t)
     mood.sunColor.lerp(target.sunColor, t)
     mood.sunIntensity = lerp(mood.sunIntensity, target.sunIntensity, t)
     mood.skyZenith.lerp(target.skyZenith, t)
@@ -406,6 +421,9 @@ export async function create(ctx) {
     if (seconds <= 0) {
       hold.weight = hold.target
       blend(region())
+      // Paint the dome before announcing the change: the glass rebuilds its sky reflection
+      // from the dome on 'mood:change', and without this it baked the previous mood's sky.
+      place()
       emit(time)
     }
     return true
@@ -418,6 +436,8 @@ export async function create(ctx) {
   function setQuality(quality) {
     const draw = (quality && quality.settings && quality.settings.drawDistance) || 600
     camera.far = Math.max(700, draw * 2 + 200)
+    // renderer.fitDepth() may lift the far plane over a high camera; this stays the tier's own.
+    camera.userData.baseFar = camera.far
     camera.updateProjectionMatrix()
     dome.scale.setScalar(camera.far * 0.85)
     SUN_DISTANCE = camera.far * 0.72

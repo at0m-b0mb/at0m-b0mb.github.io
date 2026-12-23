@@ -32,6 +32,7 @@
 import * as THREE from 'three'
 import { GROUPS } from '../core/physics.js'
 import { getScatter } from './scatter.js'
+import { ABUTMENT as ABUTMENT_SIZE } from './ground.js'
 
 const GROUP = 'crossing'
 const PYLONS = [1634, 1686]
@@ -40,7 +41,8 @@ const GAP = [1652, 1668]
 const GAP_SIDE = 1
 /** Where the parapet and the swept deck begin and end, a little onto each shore. */
 const ENDS = [1527.2, 1792.8]
-const ABUTMENT = [{ s: 1531, toSea: 1 }, { s: 1789, toSea: -1 }]
+/** The abutments, one under each end of the span (1530 to 1790): their size is ground.js ABUTMENT, which widens the approach's fill round them. */
+const ABUTMENT = [{ s: 1530 + ABUTMENT_SIZE.inset, toSea: 1 }, { s: 1790 - ABUTMENT_SIZE.inset, toSea: -1 }]
 
 const LIGHT = '#ede6d8'
 const CAP = '#f5f0e6'
@@ -411,9 +413,9 @@ export async function create(ctx) {
   for (const { s, toSea } of ABUTMENT) {
     const f = frame(s)
     const top = f.y - 0.3
-    const halfW = 9.4
-    const back = -toSea * 4
-    const front = toSea * 3.4
+    const halfW = ABUTMENT_SIZE.half
+    const back = -toSea * ABUTMENT_SIZE.back
+    const front = toSea * ABUTMENT_SIZE.front
     // the body, battered a little on its face to the sea
     const ring = [[-halfW, back], [halfW, back], [halfW, front], [-halfW, front]]
     loft(at(f, 0, sea - 4.5), at(f, 0, top - 0.5), f.R, f.F, ring.map(([u, d]) => [u, d + (d === front ? toSea * 0.5 : 0)]), ring, LIGHT, { capColor: SHADE })

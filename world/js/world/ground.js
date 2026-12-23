@@ -16,8 +16,17 @@
  * paving, sand) blends into American ground (lawn, sidewalk, brick, cobble,
  * gravel, autumn leaves) by w = smoothstep(GROUND_A, GROUND_B, sEff).
  *
+ * Side roads are pinned to the road where they leave it and ease into the
+ * land beyond; the land is laid flat under each one, its footpaths and a verge.
+ * A grid (terrain.js passes its cell) keeps every vertex within a cell's
+ * diagonal of a road's edge at or under that road, so no triangle that
+ * carries a road rises through it; under a side road the land keeps to that
+ * road, so the car never sinks into it. A far grid lowers a hillside by a
+ * metre at most, and leaves the cut's bore to the hill over it.
+ *
  * createGround(layout, road, seed) -> {
- *   sample(x, z, out)  -> out { y, s, offset, distance, yRoad, road (0..1 road weight), water (record|null), sd }
+ *   sample(x, z, out, coarse, cell) -> out { y, s, offset, distance, yRoad, road (0..1 road weight), water (record|null), sd }
+ *                      coarse: the uncached nearest-point search; cell: the spacing of the grid being sampled (0: none)
  *   height(x, z)       -> y (analytic, the grids interpolate it)
  *   colour(x, z, y, slope, near, out) -> out { r, g, b } linear RGB, near = sample()'s result
  *   biome(x, z, near, out) -> out { w, kind, india, us }   kind: the dominant ground name
@@ -33,7 +42,56 @@ export const GROUND_B = 1950
 const SHOULDER = 2.5
 /** Flat ground beyond the footpath before the embankment begins. */
 const FLAT = 2
+/** The same beside a side road's footpaths. */
+const VERGE = 2
+/** Over how many metres past the main road's footpath a side road eases from the road's height into its own line. */
+const PIN = 16
+/**
+ * The main road runs on this far past the Capitol plaza's rim, through the gap in its outer kerb and gravel
+ * walk, onto the loop's asphalt ring (roadmesh.js plaza(): the ring's outer kerb at r - 1.85).
+ */
+export const PLAZA_ENTRY = 1.85
+/**
+ * Model floors that carry their own street over the road (landmarks.js): Times Square's plate, in the model's
+ * axes (u across, v along; its pose as placed). Under each the land keeps at or under the road's level there
+ * (route.js holds it level), and roadmesh.js leaves the road out, so the model's street is the road.
+ */
+const FLOORS = [{ asset: 'TimesSquare', x: 783.56, z: -242.38, facingDeg: 351.6, u: 14.65, v0: -34, v1: 34 }]
 const STRETCH = 1500
+/**
+ * Level sites: the land under a site (or a field) laid flat at one level, so its models stand on it without
+ * pads. Each is a rectangle in its own axes (centre x, z; yaw `facingDeg` as the models turn; u across, v
+ * along: u0..u1, v0..v1), the level y, and its batter: outside the rectangle the land eases back to its own
+ * height over BATTER + 3 x the height it bridges (about 1:2 at the steepest), never wider than a side's `cap`
+ * ('-u', '+u', '-v', '+v'). The level never reaches into water and fades out over a shore's first metres.
+ * After the water beds and shores, before the road's cut, so the roads and their banks keep their own ground.
+ *   - taj (owner's note 2026-12-20: the tomb, the mosques and the garden stood on three pads at three
+ *     levels): x -62..52, z -59..86, at the tomb's own level (it stands where it stood, y 7.15); the level
+ *     stops short of the Taj spur's line (layout.js, x 55-62; not built) and its east batter is at most 8 m.
+ *     `ref`: within r0 of the site the land takes its district from the river road's s (two stretches of
+ *     the road lie about 270 m off, and where the nearest switched from one to the other the land stepped
+ *     3 m, west of the garden), handing back to the usual by r1.
+ *   - lincoln, empire: they stood up to 0.4 m into the land on their uphill side; laid at their footprint's
+ *     middle height, 1 m round the model.
+ *   - the BaseballField, Park01 and Park03 (props.js frontage; their footprints as the scatter plans them):
+ *     the ground fell up to 6.3 m under them; laid at their corners' mean, 1.5 m round the footprint.
+ *     Park01's batter is 4 m on its +u side: the brick warehouse 2.8 m beyond it needs its land within 1.6 m.
+ */
+const SITE_LEVELS = [
+  { id: 'taj', x: -5, z: 13.5, facingDeg: 0, u0: -57, u1: 57, v0: -72.5, v1: 72.5, y: 7.21, cap: { '+u': 8 }, ref: { r0: 130, r1: 210 } },
+  { id: 'lincoln', x: 1431.7, z: -86.9, facingDeg: 264, u0: -21.5, u1: 21.5, v0: -13.5, v1: 24.55, y: 4.27 },
+  { id: 'empire', x: 773.6, z: -76.9, facingDeg: 225, u0: -15.1, u1: 15.1, v0: -8.1, v1: 9.43, y: 2.33 },
+  { id: 'baseball', x: 1442.56, z: -200.54, yaw: -1.573, u0: -29.91, u1: 29.91, v0: -26.25, v1: 26.25, y: 7.1 },
+  { id: 'park-1', x: 1190.36, z: -301.74, yaw: 3.683, u0: -18.5, u1: 18.5, v0: -14.5, v1: 14.5, y: 7.4, cap: { '+u': 4 } },
+  { id: 'park-3', x: 1439.87, z: 156.15, yaw: -1.406, u0: -18.5, u1: 18.5, v0: -14.5, v1: 14.5, y: 5.2 },
+]
+/** A level's batter: at least this wide (m). */
+const BATTER = 4
+/**
+ * The bridge's abutments (bridge.js builds them from these): one under each deck end, `inset` metres in
+ * from the span's end, the face `front` metres toward the sea, the back `back` metres inland, `half` wide.
+ */
+export const ABUTMENT = { inset: 1, front: 3.4, back: 4, half: 9.4 }
 
 /** Per district: rolling amplitude near the road, height of the far hills. */
 const DISTRICT = {
@@ -57,6 +115,7 @@ const smoothstep = (a, b, x) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
   return t * t * (3 - 2 * t)
 }
+const bumpIn = (a, b, ramp, s) => smoothstep(a - ramp, a, s) * (1 - smoothstep(b, b + ramp, s))
 
 /** sRGB hex to linear [r, g, b]. */
 function lin(hex) {
@@ -101,8 +160,17 @@ export const GROUND = {
  * @param {number} seed
  */
 export function createGround(layout, road, seed) {
+  const floors = FLOORS.map(f => {
+    const a = (f.facingDeg * Math.PI) / 180
+    return { ...f, cos: Math.cos(a), sin: Math.sin(a), y: road.heightAt(road.nearest(f.x, f.z).s) }
+  })
   const count = road.count
   const step = road.step
+  const levels = SITE_LEVELS.map(l => {
+    const a = l.yaw ?? (l.facingDeg * Math.PI) / 180
+    const reach = 30 + Math.max(-l.u0, l.u1, -l.v0, l.v1)
+    return { ...l, cos: Math.cos(a), sin: Math.sin(a), reach, ref: l.ref ? { ...l.ref, s: road.nearest(l.x, l.z).s } : null }
+  })
   const bounds = layout.bounds
 
   // ---- per-s tables, smoothed so districts hand over over about 80 m
@@ -191,6 +259,9 @@ export function createGround(layout, road, seed) {
   const tunnelMid = tunnel ? (tunnel.from + tunnel.to) / 2 : 0
   const tunnelHalf = tunnel ? (tunnel.to - tunnel.from) / 2 : 0
   const bridge = layout.bridges.find(b => b.from !== undefined)
+  // The abutments' faces and backs (the sea lies on the +s side of the west one, the -s side of the east one).
+  const west = bridge ? { front: bridge.from + ABUTMENT.inset + ABUTMENT.front, back: bridge.from + ABUTMENT.inset - ABUTMENT.back } : null
+  const east = bridge ? { front: bridge.to - ABUTMENT.inset - ABUTMENT.front, back: bridge.to - ABUTMENT.inset + ABUTMENT.back } : null
 
   // A decimated spine for far points: route.nearest() caches a list per 16 m cell, which is
   // right near the road and wasteful for a coarse grid that touches a new cell at every vertex.
@@ -239,8 +310,9 @@ export function createGround(layout, road, seed) {
   /**
    * Everything about the land under a point.
    * @param {boolean} [coarse] use the uncached nearest-point search (coarse grids, far land)
+   * @param {number} [cell] the spacing of the grid this point is a vertex of (0: the land itself)
    */
-  function sample(x, z, out = {}, coarse = false) {
+  function sample(x, z, out = {}, coarse = false, cell = 0) {
     if (coarse) nearestCoarse(x, z, near)
     else road.nearest(x, z, near)
     const s = near.s
@@ -250,8 +322,20 @@ export function createGround(layout, road, seed) {
 
     // natural land: rolling near, hills far
     const grow = smoothstep(half + 1, half + 45, d)
-    let y = yRoad + grow * at(amp, s) * 2 * fbm(x / 70, z / 70)
-    y += smoothstep(70, 280, d) * at(hills, s) * (0.55 + 0.45 * noise(x / 230 + 40, z / 230 - 12))
+    const rolling = fbm(x / 70, z / 70)
+    const distant = smoothstep(70, 280, d) * (0.55 + 0.45 * noise(x / 230 + 40, z / 230 - 12))
+    let y = yRoad + grow * at(amp, s) * 2 * rolling + distant * at(hills, s)
+    // round a level site with a `ref`, the district's terms come from the site's own stretch of road
+    for (const l of levels) {
+      if (!l.ref) continue
+      const r = Math.hypot(x - l.x, z - l.z)
+      if (r >= l.ref.r1) continue
+      // (only well away from the road: the land along it keeps its own district)
+      const k = (1 - smoothstep(l.ref.r0, l.ref.r1, r)) * smoothstep(60, 110, d)
+      if (k <= 0) continue
+      const yRef = road.heightAt(l.ref.s) + grow * at(amp, l.ref.s) * 2 * rolling + distant * at(hills, l.ref.s)
+      y += (yRef - y) * k
+    }
 
     // the ridge the cut goes through
     if (tunnel) {
@@ -276,23 +360,114 @@ export function createGround(layout, road, seed) {
       }
     }
 
+    // the level sites (SITE_LEVELS), off the water
+    if (!out.water) {
+      for (const l of levels) {
+        const dx = x - l.x
+        const dz = z - l.z
+        if (Math.abs(dx) > l.reach || Math.abs(dz) > l.reach) continue
+        const u = dx * l.cos - dz * l.sin
+        const v = dx * l.sin + dz * l.cos
+        const eu = u < l.u0 ? l.u0 - u : u > l.u1 ? u - l.u1 : 0
+        const ev = v < l.v0 ? l.v0 - v : v > l.v1 ? v - l.v1 : 0
+        let k = 1
+        if (eu > 0 || ev > 0) {
+          // each axis eases over its own side's width, so where one side is capped and its neighbour is not,
+          // the land still runs on without a step at the rectangle's corner line
+          const w = BATTER + 3 * Math.abs(y - l.y)
+          const cu = l.cap && l.cap[u < l.u0 ? '-u' : '+u']
+          const cv = l.cap && l.cap[v < l.v0 ? '-v' : '+v']
+          const wu = cu !== undefined && cu !== null ? Math.min(w, cu) : w
+          const wv = cv !== undefined && cv !== null ? Math.min(w, cv) : w
+          k = (1 - smoothstep(0, wu, eu)) * (1 - smoothstep(0, wv, ev))
+        }
+        if (wet.record) k *= smoothstep(0, 3, wet.sd)
+        if (k > 0) y += (l.y - y) * k
+      }
+    }
+
     // the road, cut and banked into the land
     const reach = Math.min(30, 6 + 1.2 * Math.abs(y - yRoad))
-    let t = 1 - smoothstep(half + FLAT, half + FLAT + reach, d)
-    if (bridge && s > bridge.from && s < bridge.to) t *= 1 - smoothstep(bridge.from, bridge.from + 10, s) * (1 - smoothstep(bridge.to - 10, bridge.to, s))
+    let flat = half + FLAT
+    let t = 1
+    if (bridge && s > west.back - 12 && s < east.back + 12) {
+      // At each end of the bridge the approach's fill is as wide as the abutment under the deck's end, so the
+      // abutment's back and the deck's fascia are buried in it; seaward of the abutments' faces the land is left alone.
+      flat += Math.max(0, ABUTMENT.half + 1.5 - flat) * Math.max(bumpIn(west.back, west.front, 10, s), bumpIn(east.front, east.back, 10, s))
+      if (s > west.front - 2 && s < east.front + 2) t = 1 - smoothstep(west.front - 2, west.front, s) * (1 - smoothstep(east.front, east.front + 2, s))
+    }
+    t *= 1 - smoothstep(flat, flat + reach, d)
     y += (yRoad - y) * t
+    const yMain = y
 
     // the side roads, flattened the same way
     out.spur = null
-    if (spurLines.length) {
-      const hit = spurAt(x, z)
-      if (hit) {
-        // the main road keeps its own strip, except inside the Capitol's plaza, where the road stops
-        const mainRoad = hit.line.disc && s > road.length - hit.line.disc.r + 1.5 ? 0 : t
-        const k = (1 - smoothstep(hit.half + 1.5, hit.half + 1.5 + Math.min(20, 5 + Math.abs(y - hit.y)), hit.d)) * (1 - mainRoad)
-        y += (hit.y - y) * k
-        if (k > 0.5) out.spur = hit.line
+    const within = cell * Math.SQRT2
+    const hit = spurLines.length ? spurAt(x, z, within, yRoad) : null
+    // The main road keeps only its own strip (out to its verge), so a side road's own flat wins on the
+    // main road's banks; inside the Capitol's plaza, where the road stops, the plaza wins outright.
+    const pastEnd = Boolean(hit && hit.line.disc && s > hit.line.disc.end)
+    const own = pastEnd ? 0 : 1 - smoothstep(half, half + FLAT, d)
+    if (hit) {
+      const edge = hit.half + 1.5 + VERGE
+      const k = (1 - smoothstep(edge, edge + Math.min(24, 6 + 1.2 * Math.abs(y - hit.y)), hit.d)) * (1 - own)
+      y += (hit.y - y) * k
+      if (k > 0.5) out.spur = hit.line
+    }
+    // round a junction (its kerb returns and their footpaths) the land lies at the road's surface there
+    const zone = mouths.length ? mouthZone(x, z, near.offset, within) : 0
+    const zoneY = zone > 0 ? (hit && hit.line === zoneHit.line ? hit.y : yRoad) : 0
+    if (zone > 0) y += (zoneY - y) * zone * (1 - own)
+
+    // under a model's floor the land keeps to the road's level there, lower still where no road runs
+    for (const f of floors) {
+      const dx = x - f.x
+      const dz = z - f.z
+      const u = dx * f.cos - dz * f.sin
+      const v = dx * f.sin + dz * f.cos
+      const m = 0.5 + within
+      if (Math.abs(u) < f.u + m && v > f.v0 - m && v < f.v1 + m) y = Math.min(y, f.y - 0.12 * (1 - own) - (cell >= 8 ? 0.05 : 0))
+    }
+
+    // A grid's vertex whose triangles reach a road's outer edge stays at or under that road, so they never
+    // rise through it (the far grids a little lower still: only seen from afar). The triangles round a vertex
+    // (cells split from (x+1, z) to (x, z+1)) reach a cell toward the road along an axis, more or less across.
+    if (cell > 0) {
+      const far = cell >= 8
+      const sink = far ? 0.05 : 0
+      const before = y
+      let main = false
+      // (the far grids leave the cut's bore to the hill over it)
+      if (d < half + within && !pastEnd && !(far && tunnel && s > tunnel.from && s < tunnel.to)) {
+        const h = road.headingAt(s)
+        const across = cell * Math.max(Math.abs(Math.cos(h)), Math.abs(Math.sin(h)), Math.abs(Math.cos(h) + Math.sin(h)))
+        main = d < half + across + 0.5
       }
+      if (main) {
+        // where its triangles carry the main road's footpath the main road wins: a side road may lift the land
+        // there (onto its own flat) but never pull it lower than the main road left it
+        y = Math.min(Math.max(y, yMain), yRoad - sink)
+      } else if (hit && hit.d < hit.half + 1.5 + within) {
+        // under a side road's own band the land keeps to that road (it carries the car), whatever lies near
+        const low = hit.d <= hit.half + 1.5 ? Math.max(hit.low, hit.y - 0.02) : hit.low
+        // where it bends more than a grid's flat triangles do (held to the main road's grade in its first PIN
+        // metres, or steep), the land keeps a little lower, so they never show through it
+        let slack = 0
+        if (!hit.line.disc) {
+          const { pw, ys, arc } = hit.line
+          const j = Math.min(pw.length - 1, hit.i + 1)
+          const grade = Math.abs(ys[j] - ys[hit.i]) / Math.max(0.5, arc[j] - arc[hit.i])
+          slack = 0.015 * (1 - (pw[hit.i] + (pw[j] - pw[hit.i]) * (hit.u || 0))) + 0.025 * Math.min(1, grade / 0.08)
+          // under the carriageway and its kerbs; it fades out over the footpath, whose outer edge keeps to the land
+          slack *= 1 - smoothstep(hit.half + 0.35, hit.half + 1.5, hit.d)
+        }
+        y = Math.min(y, low - sink - slack)
+      } else if (zoneHit.core) {
+        // and under a junction's kerb returns and footpaths
+        y = Math.min(y, zoneY - sink)
+      }
+      // a far grid never lowers a hillside by more than a metre: from afar a buried verge reads better than a scar
+      if (far) y = Math.max(y, before - 1)
     }
 
     out.y = y
@@ -456,12 +631,285 @@ export function createGround(layout, road, seed) {
     return out
   }
 
-  // ---- side roads (spurs with points; the plaza at the Capitol's loop): resampled every 2 m and
-  // smoothed, heights from the land along them, then smoothed again so they never kink.
+  // ---- side roads (spurs with points; the plaza at the Capitol's loop): smoothed and resampled every 2 m,
+  // heights from the land along them, then smoothed again so they never kink, and pinned to
+  // the road's own height where they leave it (easing into their own line over PIN metres beyond its footpath).
   const SPURS = ['qutub-court', 'delhi-ring', 'village-track', 'indiagate-avenue', 'timessquare-loop', 'quad-loop', 'pentagon-overlook', 'monument-loop', 'capitol-loop']
   const spurLines = []
-  const spurHit = { line: null, d: Infinity, y: 0, half: 0 }
-  function spurAt(x, z) {
+  const spurHit = { line: null, d: Infinity, y: 0, half: 0, i: 0, u: 0, arc: 0, low: 0 }
+  let reachD2 = new Float32Array(256)
+  const pinAt = {}
+  /**
+   * A side road's surface (under its ribbon) at a point of its sample i + u, where the main road's own
+   * surface at that point is yP: near the main road it is the road's (so a mouth follows the road's grade
+   * across its width), easing into the side road's own smoothed line as its centre leaves the road.
+   */
+  function spurHeight(line, i, u, yP) {
+    const j = Math.min(line.raw.length - 1, i + 1)
+    const raw = line.raw[i] + (line.raw[j] - line.raw[i]) * u
+    const w = line.pw[i] + (line.pw[j] - line.pw[i]) * u
+    return yP + (raw - yP) * w
+  }
+
+  // ---- the junctions: every side road starts (or ends) on the main carriageway's edge
+  /** Kerb return radius round a junction's corners. */
+  const RETURN = 3.5
+  /** The mouths (roadmesh.js builds the junctions from them; the land round them lies at the road's surface). */
+  const mouths = []
+  const zoneHit = { line: null, core: false, mouth: null }
+  /** 0..1: how much a point lies in a junction's own ground (its corners and their footpaths, on its side of the road). */
+  function mouthZone(x, z, offset, within) {
+    zoneHit.line = null
+    zoneHit.core = false
+    zoneHit.mouth = null
+    let best = 0
+    for (const m of mouths) {
+      const dx = x - m.x
+      const dz = z - m.z
+      const r = m.zone + 6
+      if (dx > r || dx < -r || dz > r || dz < -r || offset * m.side <= 0) continue
+      const d = Math.sqrt(dx * dx + dz * dz)
+      const w = 1 - smoothstep(m.zone, m.zone + 6, d)
+      if (w > best) {
+        best = w
+        zoneHit.line = m.line
+        zoneHit.mouth = m
+        zoneHit.core = d < m.zone + within
+      }
+    }
+    return best
+  }
+  /** Distance from a point to the main carriageway's edge (negative on the carriageway). */
+  const edgeOf = (x, z) => road.nearest(x, z, pinAt).distance - road.widthAt(pinAt.s) / 2
+  /**
+   * A side road's line cut where it meets the main road, so that it starts (and ends) on the main
+   * carriageway's edge; a loop that crosses the road keeps its longest stretch, on one side (the monument
+   * loop is a D on the monument's side). Returns { xs, zs, closed, ends } (ends: which of 0, 1 are mouths).
+   */
+  function meetRoad(xs, zs, closed) {
+    const m = closed ? xs.length - 1 : xs.length
+    const e = new Float32Array(m)
+    for (let i = 0; i < m; i++) e[i] = edgeOf(xs[i], zs[i])
+    if (!e.some(v => v <= 0)) return { xs, zs, closed, ends: [] }
+    let best = null
+    const k0 = closed ? e.findIndex(v => v <= 0) : 0
+    for (let i = 0; i < m; ) {
+      const a = (k0 + i) % m
+      if (e[a] <= 0 || (!closed && k0 + i >= m)) {
+        i++
+        continue
+      }
+      let len = 0
+      while (i + len < m && e[(k0 + i + len) % m] > 0) len++
+      if (!best || len > best.len) best = { from: (k0 + i) % m, len }
+      i += len
+    }
+    if (!best) return { xs: [], zs: [], closed: false, ends: [] }
+    const at = k => ((best.from + k) % m + m) % m
+    const startIn = closed || best.from > 0
+    const endIn = closed || best.from + best.len < m
+    /** The point on the carriageway's edge between sample a (on it) and sample b (off it). */
+    const crossing = (a, b) => {
+      let lo = 0
+      let hi = 1
+      for (let it = 0; it < 16; it++) {
+        const t = (lo + hi) / 2
+        if (edgeOf(xs[a] + (xs[b] - xs[a]) * t, zs[a] + (zs[b] - zs[a]) * t) > 0) hi = t
+        else lo = t
+      }
+      return [xs[a] + (xs[b] - xs[a]) * hi, zs[a] + (zs[b] - zs[a]) * hi]
+    }
+    const head = startIn ? crossing(at(-1), at(0)) : null
+    const tail = endIn ? crossing(at(best.len), at(best.len - 1)) : null
+    const X = []
+    const Z = []
+    if (head) {
+      X.push(head[0])
+      Z.push(head[1])
+    }
+    for (let k = 0; k < best.len; k++) {
+      const i = at(k)
+      // no sliver of a segment next to a cut
+      if (head && Math.hypot(xs[i] - head[0], zs[i] - head[1]) < 0.6) continue
+      if (tail && Math.hypot(xs[i] - tail[0], zs[i] - tail[1]) < 0.6) continue
+      X.push(xs[i])
+      Z.push(zs[i])
+    }
+    if (tail) {
+      X.push(tail[0])
+      Z.push(tail[1])
+    }
+    const ends = []
+    if (startIn) ends.push(0)
+    if (endIn) ends.push(1)
+    return { xs: X, zs: Z, closed: false, ends }
+  }
+  /** The right-hand normal of a line at its sample i (central differences). */
+  function lineNormal(xs, zs, i) {
+    const n = xs.length
+    const a = Math.max(0, i - 1)
+    const b = Math.min(n - 1, i + 1)
+    const dx = xs[b] - xs[a]
+    const dz = zs[b] - zs[a]
+    const l = Math.hypot(dx, dz) || 1
+    return [-dz / l, dx / l]
+  }
+  /**
+   * The point at arc length A along a line (straight on beyond its ends), o metres to its right, with its
+   * segment i and u: the side road exactly as roadmesh.js draws it (each band's edge runs straight between
+   * the samples' offset points).
+   */
+  function linePoint(xs, zs, arc, A, o, out = {}) {
+    const n = xs.length
+    let i = 0
+    if (A >= arc[n - 1]) i = n - 2
+    else if (A > 0) {
+      let lo = 0
+      let hi = n - 1
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1
+        if (arc[mid] <= A) lo = mid
+        else hi = mid
+      }
+      i = lo
+    }
+    const u = (A - arc[i]) / (arc[i + 1] - arc[i] || 1)
+    const [r0x, r0z] = lineNormal(xs, zs, i)
+    const [r1x, r1z] = lineNormal(xs, zs, i + 1)
+    out.x = xs[i] + r0x * o + (xs[i + 1] + r1x * o - xs[i] - r0x * o) * u
+    out.z = zs[i] + r0z * o + (zs[i + 1] + r1z * o - zs[i] - r0z * o) * u
+    out.i = i
+    out.u = Math.min(1, Math.max(0, u))
+    return out
+  }
+  const arcOf = (xs, zs) => {
+    const arc = new Float32Array(xs.length)
+    for (let i = 1; i < xs.length; i++) arc[i] = arc[i - 1] + Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1])
+    return arc
+  }
+  /**
+   * A junction's shape, where a side road (half width a) meets the main carriageway's edge at its start
+   * (end 0) or its end (end 1). For each corner (k -1 on its left, 1 on its right, looking away from the
+   * road): V, where its drawn edge crosses the main carriageway's edge (aV metres along it from the mouth),
+   * and the kerb return of radius R from T0 on the main edge to T1 on its edge, each L from V
+   * (L = R / tan(corner / 2)), T1 aT1 = aV + L along it. The main road's kerb opens from lo to hi.
+   */
+  function mouthShape(xs, zs, end, a, R = RETURN) {
+    const n = xs.length
+    const arc = arcOf(xs, zs)
+    const total = arc[n - 1]
+    const at = d => (end ? total - d : d)
+    const px = xs[end ? n - 1 : 0]
+    const pz = zs[end ? n - 1 : 0]
+    road.nearest(px, pz, pinAt)
+    const s = pinAt.s
+    const side = pinAt.offset >= 0 ? 1 : -1
+    const e = {}
+    linePoint(xs, zs, arc, at(3), 0, e)
+    let ux = e.x - px
+    let uz = e.z - pz
+    const ul = Math.hypot(ux, uz) || 1
+    ux /= ul
+    uz /= ul
+    const corners = []
+    for (const k of [-1, 1]) {
+      const o = (end ? -k : k) * a
+      const out = d => {
+        linePoint(xs, zs, arc, at(d), o, e)
+        return edgeOf(e.x, e.z)
+      }
+      // V: coming in from beyond the mouth, the first step onto the carriageway, then halving
+      let hi = 12
+      while (hi > -12 && out(hi - 0.25) > 0) hi -= 0.25
+      let lo = hi - 0.25
+      if (hi <= -12) lo = hi = 0
+      for (let it = 0; it < 30 && hi - lo > 1e-4; it++) {
+        const mid = (lo + hi) / 2
+        if (out(mid) > 0) hi = mid
+        else lo = mid
+      }
+      const aV = hi
+      linePoint(xs, zs, arc, at(aV), o, e)
+      const V = [e.x, e.z]
+      road.nearest(V[0], V[1], pinAt)
+      const sv = pinAt.s
+      // the corner lies between the main edge running on away from the side road and the side road's edge
+      const away = Math.sign(sv - s) || k
+      linePoint(xs, zs, arc, at(aV + 1), o, e)
+      let ex = e.x - V[0]
+      let ez = e.z - V[1]
+      const el = Math.hypot(ex, ez) || 1
+      ex /= el
+      ez /= el
+      const h = road.headingAt(sv)
+      const phi = Math.acos(Math.max(-1, Math.min(1, away * (Math.sin(h) * ex + Math.cos(h) * ez))))
+      const L = Math.min(9, R / Math.tan(Math.max(0.2, phi) / 2))
+      const sT0 = sv + away * L
+      const T0 = road.poseAt(sT0, side * road.widthAt(sT0) / 2)
+      linePoint(xs, zs, arc, at(aV + L), o, e)
+      corners.push({ k, away, phi, L, sv, sT0, V, T0: [T0.x, T0.z], T1: [e.x, e.z], aV, aT1: aV + L })
+    }
+    const lo = Math.min(corners[0].sT0, corners[1].sT0)
+    const hi = Math.max(corners[0].sT0, corners[1].sT0)
+    let zone = 0
+    for (const c of corners) {
+      zone = Math.max(zone, Math.hypot(c.T0[0] - px, c.T0[1] - pz), Math.hypot(c.T1[0] - px, c.T1[1] - pz), Math.hypot(c.V[0] - px, c.V[1] - pz) + c.L)
+    }
+    return { end, s, side, x: px, z: pz, u: [ux, uz], a, R, corners, lo, hi, zone: zone + SHOULDER }
+  }
+  /**
+   * A line cut to the road (meetRoad) with its junctions' shapes. Two junctions of one line that would share
+   * a stretch of kerb (the quad loop's two arms leave the road from one point) are eased apart along the
+   * road first: each arm, as laid out, slides along the road up to where it leaves the carriageway and bends
+   * back into its own course over the next 20 m, until a metre and a half of kerb stands between them.
+   */
+  function cutToRoad(xs, zs, closed, a) {
+    let cut = meetRoad(xs, zs, closed)
+    let shapes = cut.ends.map(end => mouthShape(cut.xs, cut.zs, end, a))
+    for (let pass = 0; pass < 6 && shapes.length === 2; pass++) {
+      const [p, q] = shapes[0].s < shapes[1].s ? shapes : [shapes[1], shapes[0]]
+      if (p.side !== q.side || p.hi + 1 <= q.lo) break
+      const need = (p.hi + 1 - q.lo) / 2 + 0.25
+      const n = xs.length
+      for (const [m, shift] of [[p, -need], [q, need]]) {
+        const h = road.headingAt(m.s)
+        // along the arm from its own end of the line, as laid out; the cut lies where it is nearest the mouth
+        const order = m.end ? [...Array(n).keys()].reverse() : [...Array(n).keys()]
+        let run = 0
+        let at = 0
+        let best = Infinity
+        const runs = []
+        for (let k = 0; k < n; k++) {
+          const i = order[k]
+          if (k > 0) run += Math.hypot(xs[i] - xs[order[k - 1]], zs[i] - zs[order[k - 1]])
+          runs.push(run)
+          const d = Math.hypot(xs[i] - m.x, zs[i] - m.z)
+          if (d < best && run < 40) {
+            best = d
+            at = run
+          }
+        }
+        for (let k = 0; k < n && runs[k] < at + 20; k++) {
+          const w = shift * (1 - smoothstep(at, at + 20, runs[k]))
+          xs[order[k]] += Math.sin(h) * w
+          zs[order[k]] += Math.cos(h) * w
+        }
+      }
+      cut = meetRoad(xs, zs, closed)
+      shapes = cut.ends.map(end => mouthShape(cut.xs, cut.zs, end, a))
+    }
+    return { ...cut, shapes }
+  }
+  /**
+   * The side road nearest a point (null beyond 30 m): its line, distance, height there and half width.
+   * With `reach` (a grid's cell diagonal), `low` is what a grid's vertex there may stand at, so that the
+   * ribbons its triangles carry are neither covered nor left in the air: the nearest ribbon's height, pulled
+   * toward any lower ribbon within reach (a loop's other arm, a neighbour; not the nearest one's own stretch,
+   * the unbroken run of it within reach, so a corner's far side counts as its own) as far as the two lie
+   * from the vertex warrant: all the way when the vertex is a reach or more from its own ribbon, not at all
+   * when the other is a reach away. A triangle spanning the two then errs by about as much on either side.
+   */
+  function spurAt(x, z, reach = 0, yP = null) {
     spurHit.line = null
     spurHit.d = Infinity
     for (const line of spurLines) {
@@ -473,6 +921,8 @@ export function createGround(layout, road, seed) {
           spurHit.y = line.disc.y
           spurHit.half = line.half
           spurHit.line = line
+          spurHit.i = 0
+          spurHit.arc = 0
         }
         continue
       }
@@ -489,47 +939,151 @@ export function createGround(layout, road, seed) {
           spurHit.y = ys[i] + (ys[i + 1] - ys[i]) * u
           spurHit.half = line.half
           spurHit.line = line
+          spurHit.i = i
+          spurHit.u = u
+          spurHit.arc = line.arc[i] + (line.arc[i + 1] - line.arc[i]) * u
+        }
+      }
+    }
+    // near the main road a side road takes the road's own height at the point, not at its centre line:
+    // its mouth is warped to the road's grade and eases into its own line (spurHeight)
+    if (spurHit.line && !spurHit.line.disc) {
+      if (yP === null) yP = road.heightAt(road.nearest(x, z, pinAt).s)
+      spurHit.y = spurHeight(spurHit.line, spurHit.i, spurHit.u, yP)
+    }
+    spurHit.low = spurHit.y
+    if (reach > 0 && spurHit.line) {
+      for (const line of spurLines) {
+        if (x < line.x0 || x > line.x1 || z < line.z0 || z > line.z1) continue
+        const near = line.half + 1.5 + reach
+        if (line.disc) {
+          if (line !== spurHit.line) share(line.disc.y, Math.hypot(x - line.disc.cx, z - line.disc.cz) - line.disc.r, reach)
+          continue
+        }
+        const { xs, zs, ys } = line
+        const m = xs.length - 1
+        const near2 = near * near
+        if (reachD2.length < m) reachD2 = new Float32Array(m)
+        for (let i = 0; i < m; i++) {
+          const ax = xs[i], az = zs[i]
+          const dx = xs[i + 1] - ax, dz = zs[i + 1] - az
+          const l2 = dx * dx + dz * dz || 1
+          const u = Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / l2))
+          const ex = ax + dx * u - x, ez = az + dz * u - z
+          reachD2[i] = ex * ex + ez * ez
+        }
+        // the nearest one's own stretch: the segments within reach either side of the nearest, unbroken
+        // (round the join on a closed line)
+        let lo = m, hi = -1
+        if (line === spurHit.line && reachD2[spurHit.i] < near2) {
+          lo = hi = spurHit.i
+          for (let k = 1; k < m && reachD2[(spurHit.i + k) % m] < near2; k++) {
+            if (!line.closed && spurHit.i + k >= m) break
+            hi = spurHit.i + k
+          }
+          for (let k = 1; k < m && reachD2[(spurHit.i - k + m) % m] < near2; k++) {
+            if (!line.closed && spurHit.i - k < 0) break
+            lo = spurHit.i - k
+          }
+        }
+        for (let i = 0; i < m; i++) {
+          if (reachD2[i] >= near2) continue
+          if ((i >= lo && i <= hi) || i + m <= hi || i - m >= lo) continue
+          const ax = xs[i], az = zs[i]
+          const dx = xs[i + 1] - ax, dz = zs[i + 1] - az
+          const u = Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)))
+          share(ys[i] + (ys[i + 1] - ys[i]) * u, Math.sqrt(reachD2[i]) - line.half - 1.5, reach)
         }
       }
     }
     return spurHit.line && spurHit.d < spurHit.half + 30 ? spurHit : null
   }
+  /** Lower spurHit.low toward a ribbon at height yo whose band lies `a` metres off (see spurAt). */
+  function share(yo, a, reach) {
+    if (yo >= spurHit.y || a >= reach) return
+    const own = 1 - Math.min(1, Math.max(0, spurHit.d - spurHit.half - 1.5) / reach)
+    const other = 1 - Math.max(0, a) / reach
+    const y = yo + ((spurHit.y - yo) * own) / (own + other)
+    if (y < spurHit.low) spurHit.low = y
+  }
+  const pin = {}
+  const found = []
   for (const spur of layout.spurs) {
     if (!SPURS.includes(spur.id) || !spur.points) continue
-    const closed = spur.id.endsWith('loop') && spur.points.length > 8
-    const pts = chaikin(spur.points.map(p => [p[0], p[1]]), closed, 2)
-    const xs = [], zs = []
-    for (let i = 0; i < pts.length - 1; i++) {
-      const [ax, az] = pts[i]
-      const [bx, bz] = pts[i + 1]
-      const n = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / 2))
-      for (let k = 0; k < n; k++) {
-        xs.push(ax + ((bx - ax) * k) / n)
-        zs.push(az + ((bz - az) * k) / n)
-      }
+    let closed = spur.id.endsWith('loop') && spur.points.length > 8
+    // Four passes round every corner wider than the ribbon is wide (the tightest were 3 m against bands
+    // 4.25 m out, so the bands folded over themselves); then evenly every 2 m of its length.
+    const pts = chaikin(spur.points.map(p => [p[0], p[1]]), closed, 4)
+    const along = [0]
+    for (let i = 1; i < pts.length; i++) along.push(along[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]))
+    const total = along[along.length - 1]
+    const count = Math.max(1, Math.round(total / 2))
+    let xs = [], zs = []
+    for (let k = 0, j = 0; k <= count; k++) {
+      const at = (total * k) / count
+      while (j < pts.length - 2 && along[j + 1] < at) j++
+      const u = Math.min(1, (at - along[j]) / (along[j + 1] - along[j] || 1))
+      xs.push(pts[j][0] + (pts[j + 1][0] - pts[j][0]) * u)
+      zs.push(pts[j][1] + (pts[j + 1][1] - pts[j][1]) * u)
     }
-    xs.push(pts[pts.length - 1][0])
-    zs.push(pts[pts.length - 1][1])
-    const ys = Float32Array.from(xs, (x, i) => sample(x, zs[i], {}).y)
-    boxSmooth(ys, 6)
-    // The Capitol's turn-round loop is a round paved plaza, level with the road where it enters.
+    // The Capitol's turn-round loop is a round paved plaza, level with the road where the road meets its
+    // asphalt ring (route.js runs the road level from the plaza's rim).
     let disc = null
+    let shapes = []
     if (spur.id === 'capitol-loop') {
       const cx = spur.points.reduce((a, p) => a + p[0], 0) / spur.points.length
       const cz = spur.points.reduce((a, p) => a + p[1], 0) / spur.points.length
       const r = Math.hypot(spur.points[0][0] - cx, spur.points[0][1] - cz) + spur.width / 2 + 1.5
-      disc = { cx, cz, r, y: road.heightAt(road.length - r) }
+      const end = road.length - r + PLAZA_ENTRY
+      disc = { cx, cz, r, end, y: road.heightAt(end) }
+    } else {
+      // cut where it meets the main road; its mouths, eased apart where two would share a kerb
+      const cut = cutToRoad(xs, zs, closed, spur.width / 2)
+      if (cut.xs.length < 2) continue
+      xs = cut.xs
+      zs = cut.zs
+      closed = cut.closed
+      shapes = cut.shapes
+    }
+    // Heights: the land along it, smoothed (raw); pinned to the main road's height where it leaves it,
+    // easing into the raw line over PIN metres beyond the footpath (pw, spurHeight()).
+    const raw = Float32Array.from(xs, (x, i) => sample(x, zs[i], {}).y)
+    boxSmooth(raw, 6)
+    const pw = new Float32Array(xs.length)
+    const ys = new Float32Array(xs.length)
+    for (let i = 0; i < ys.length; i++) {
+      road.nearest(xs[i], zs[i], pin)
+      const yRoad = road.heightAt(pin.s)
+      pw[i] = smoothstep(0, PIN, pin.distance - (road.widthAt(pin.s) / 2 + SHOULDER))
+      ys[i] = yRoad + (raw[i] - yRoad) * pw[i]
+    }
+    if (disc) {
       ys.fill(disc.y)
+      raw.fill(disc.y)
+      pw.fill(1)
     }
     let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity
     for (let i = 0; i < xs.length; i++) {
       x0 = Math.min(x0, xs[i]); x1 = Math.max(x1, xs[i]); z0 = Math.min(z0, zs[i]); z1 = Math.max(z1, zs[i])
     }
     const M = 30
-    spurLines.push({ id: spur.id, disc, name: spur.name, width: spur.width, half: spur.width / 2, closed, xs: Float32Array.from(xs), zs: Float32Array.from(zs), ys, x0: x0 - M, z0: z0 - M, x1: x1 + M, z1: z1 + M, from: spur.from })
+    const arc = new Float32Array(xs.length)
+    for (let i = 1; i < xs.length; i++) arc[i] = arc[i - 1] + Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1])
+    const line = { id: spur.id, disc, name: spur.name, width: spur.width, half: spur.width / 2, closed, xs: Float32Array.from(xs), zs: Float32Array.from(zs), ys, raw, pw, arc, x0: x0 - M, z0: z0 - M, x1: x1 + M, z1: z1 + M, from: spur.from, mouths: [] }
+    spurLines.push(line)
+    for (const shape of shapes) {
+      const m = { id: `${spur.id}:${shape.end ? 'end' : 'start'}`, line, ...shape }
+      line.mouths.push(m)
+      found.push(m)
+    }
   }
+  // the land round the junctions follows them once every line is laid (so no line's heights read another's mouths)
+  mouths.push(...found)
 
-  return { sample, height, colour, biome, waterAt, levelAt, pools, noise, spurs: spurLines, spurAt, GROUND_A, GROUND_B }
+  /** A side road's point at arc A, o metres to its right, as drawn (see linePoint). */
+  const sidePoint = (line, A, o, out = {}) => linePoint(line.xs, line.zs, line.arc, A, o, out)
+
+  return { sample, height, colour, biome, waterAt, levelAt, pools, noise, spurs: spurLines, spurAt, spurHeight, sidePoint, mouths, floors, GROUND_A, GROUND_B }
 }
 
 /** Corner cutting: each pass replaces every corner by two points at a quarter and three quarters. */
