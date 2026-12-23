@@ -53,7 +53,7 @@ export async function readGlbJson(url) {
     if (!response.ok) throw new Error(`${response.status} ${response.statusText || ''} for ${url}`.trim())
     return response
   }
-  const first = check(await fetch(url, { headers: { Range: 'bytes=0-19' } }))
+  const first = check(await fetch(url, { cache: 'no-store', headers: { Range: 'bytes=0-19' } }))
   const decode = (bytes, at, length) => JSON.parse(new TextDecoder().decode(bytes.subarray(at, at + length)))
   if (first.status !== 206) {
     let length = -1
@@ -67,7 +67,7 @@ export async function readGlbJson(url) {
   const head = await readUntil(first, b => b.length >= 20)
   if (head.length < 20) throw new Error(`short .glb: ${url}`)
   const length = header(head, url)
-  const second = check(await fetch(url, { headers: { Range: `bytes=20-${20 + length - 1}` } }))
+  const second = check(await fetch(url, { cache: 'no-store', headers: { Range: `bytes=20-${20 + length - 1}` } }))
   const skip = second.status === 206 ? 0 : 20
   const bytes = await readUntil(second, b => b.length >= skip + length)
   if (bytes.length < skip + length) throw new Error(`short .glb: ${url}`)
