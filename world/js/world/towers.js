@@ -128,6 +128,8 @@ export async function create(ctx) {
   }
 
   const colliders = []
+  /** Each tower's footprint (world corners), floor and footing: the body is one merged mesh, so a test can't tell them apart. */
+  const parts = []
   const RAPIER = ctx.RAPIER
 
   const root = new THREE.Group()
@@ -161,6 +163,7 @@ export async function create(ctx) {
     }
     const floorY = Math.max(rd.y + 0.2, high + 0.05)
     const footY = Math.min(low, floorY) - 0.5
+    parts.push({ id: spec.id, floorY, footY, corners: [toWorld(x0, z0), toWorld(x1, z0), toWorld(x1, z1), toWorld(x0, z1)].map(p => [p.x, p.z]) })
 
     // ---- helpers in the tower's own frame
     const list = solid
@@ -521,6 +524,7 @@ export async function create(ctx) {
   body.name = 'towers-body'
   body.castShadow = true
   body.receiveShadow = true
+  body.userData.parts = parts
   root.add(body)
   const lit = new THREE.Mesh(merge(glow), new THREE.MeshBasicMaterial({ vertexColors: true }))
   lit.name = 'towers-lit'

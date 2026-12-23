@@ -11,6 +11,8 @@
  *   - New York, Times Square, the harbour, Baltimore's stoops, the campus quad and benches,
  *     the parkway and the Mall: the American cast.
  * The Pentagon, the Capitol and the Qutub court carry no people at all (plan 2.4a, 3.8).
+ * The Delhi lanes and the harbour are topped up to plan 3.8's numbers, and India Gate gets its visitors (6.1),
+ * from their own seeds after everything else is placed (topUps).
  *
  * Api: stats(); the cast is also listed in CAST for the art directors.
  */
@@ -92,8 +94,9 @@ export async function create(ctx) {
     }
     // the seller stands behind the counter, facing the street
     place('ChaiSeller01', -0.3, -0.35, 0)
-    // a customer at the counter and a pair on the bench beside it
-    place('WomanSalwar01', -0.9, 1.95, Math.PI)
+    // a customer at the counter and a pair on the bench beside it (the customer stands between the counter's
+    // step and the bench: 1.95 m out she stood inside the bench, its seat half a metre up her legs)
+    place('WomanSalwar01', -0.9, 1.45, Math.PI)
     place('StoopSitters02', 1.35, 1.9, 0.1)
     place('Shopkeeper02', -2.6, 1.4, 0.8, { rank: 0.3 })
   }
@@ -221,6 +224,181 @@ export async function create(ctx) {
     info.standing = { slots: (scatter.slots || []).length }
   }
   scatter.plan.generator(50, generate)
+
+  /**
+   * Top-ups, from their own seeds, in a generator that runs after every other (75: after the walkers and the
+   * animals of motion-life.js at 70), so nobody placed before them moves and no random draw before them changes:
+   *   - the Delhi lanes and the Baltimore harbour, to the people plan 3.8 gives them (6 per 100 m of road): the
+   *     walker stream above, shared with every district before them, kept 11 and 5 there (the drive saw 3.6 and 2
+   *     people where the life QA asks for 4 and 3);
+   *   - visitors at India Gate (plan 6.1: "visitors and tourists in ordinary clothes, in pairs and small groups"):
+   *     its avenue and forecourt had nobody.
+   * Women and men in equal numbers (plan 6.1): at India Gate one visitor in two is a man, taken in turn, and nobody in
+   * a group wears another's model; of the Delhi lanes' newcomers, whose walker cast holds women and school children
+   * only, one in two is a man going to the office (the harbour's cast holds both). Only the choice among the drawn
+   * models changes, after the draws: every place, turn and rank stays as it was.
+   * They stand, as people do (motion-life.js plans its walkers before them): near the camera a figure takes its
+   * standing pose (puppets.js). Each keeps clear of everyone's place and path and of the animals, off the
+   * carriageways and the water, out of the buildings and the monuments, never at the people-free sites, and out of
+   * reach of the lane the visitor drives (LANE_ROOM).
+   */
+  const PLAN = { delhi: 6, harbour: 6 }
+  /**
+   * Someone standing keeps this far from the centre of the lane the visitor drives (the car's half width 0.8 m, a
+   * person 0.25 m, the 1.5 m the life QA keeps between people and a moving car, and a little room): a figure that
+   * stands cannot step out of the way in time, so in the Delhi lanes, 5.5 m wide, they stand on the far footpath.
+   */
+  const LANE_ROOM = 2.9
+  const VISITORS = ['sari', 'salwar', 'office', 'kite', 'salwar', 'sari']
+  /** The men and boys of the casts the top-ups take (build_people.py); the school children walk as a girl and a boy. */
+  const MEN = new Set(['OfficeGoer01', 'OfficeGoer03', 'KiteFlyer01', 'KiteFlyer03'])
+  /**
+   * The model for a man (or a woman) of the drawn kind and variant v: v itself when it fits and nobody in `used` has
+   * it, else the next of that kind (v + 1, v + 2, round the three), else the same in the kinds `other` (for a man of a
+   * kind with none); when every one that fits is in `used`, the first that fits.
+   */
+  function cast(kind, v, man, used, other) {
+    for (const free of [true, false]) {
+      for (const k of [kind, ...other]) {
+        const list = CAST[k]
+        for (let i = 0; i < list.length; i++) {
+          const model = list[(v + i) % list.length]
+          if (MEN.has(model) === man && !(free && used.has(model))) return model
+        }
+      }
+    }
+    return CAST[kind][v]
+  }
+  function topUps() {
+    const solids = countrySolids()
+    // everyone's place and path, and the animals, in 4 m cells
+    const cells = new Map()
+    const cellKey = (x, z) => `${Math.floor(x / 4)},${Math.floor(z / 4)}`
+    const mark = (x, z, r) => {
+      const k = cellKey(x, z)
+      if (!cells.has(k)) cells.set(k, [])
+      cells.get(k).push([x, z, r])
+    }
+    for (const chunk of scatter.plan.chunks.values()) {
+      for (const r of chunk.records) {
+        if (r.owner === 'person') {
+          mark(r.x, r.z, 1.5)
+          if (r._a && r._a.pts) for (const p of r._a.pts) mark(p.x, p.z, 1.5)
+        } else if (r.owner === 'fauna') mark(r.x, r.z, 3)
+      }
+    }
+    const crowded = (x, z, more = 0) => {
+      const i = Math.floor(x / 4)
+      const j = Math.floor(z / 4)
+      for (let di = -1; di <= 1; di++) {
+        for (let dj = -1; dj <= 1; dj++) {
+          for (const [px, pz, r] of cells.get(`${i + di},${j + dj}`) || []) if (Math.hypot(px - x, pz - z) < r + more) return true
+        }
+      }
+      return false
+    }
+    // the monuments' own footprints (the exclusion grid's 'site' also holds the lawns kept clear round them)
+    const pieces = []
+    for (const site of layout.sites) {
+      for (const p of site.pieces) {
+        if (p.run || !p.size || p.x === undefined) continue
+        // as reserveSites lays them in the grid (scatter.js), the same box
+        pieces.push({ x: p.x, z: p.z, c: Math.cos(p.facing || 0), s: Math.sin(p.facing || 0), hw: p.size[0] / 2, hd: p.size[1] / 2 })
+      }
+    }
+    const inPiece = (x, z, r) => pieces.some(b => inBox(b, x, z, r))
+    const IGNORE = new Set(['tree-crown', 'plant', 'spur', 'site'])
+    const roadside = (x, z, r) => {
+      const n = route.nearest(x, z)
+      if (Math.abs(n.offset) < route.widthAt(n.s) / 2 + r) return false
+      const ground = ctx.terrain && ctx.terrain.ground
+      const hit = ground && ground.spurAt ? ground.spurAt(x, z) : null
+      return !(hit && hit.line && hit.d < hit.half + r)
+    }
+    const standing = (x, z, r) => {
+      if (barred(x, z) || route.water(x, z) || !roadside(x, z, 0.8) || inPiece(x, z, r + 1)) return false
+      if (excl.hit(x, z, r, IGNORE) || solids.some(b => inBox(b, x, z, r))) return false
+      const wet = ctx.terrain.ground && ctx.terrain.ground.waterAt(x, z)
+      return !(wet && wet.record && wet.sd < 1.5)
+    }
+
+    // Delhi and the harbour: the people still to come, spread evenly along the district (a few tries each)
+    for (const zone of WALKERS.filter(z => PLAN[z.id])) {
+      const rngZ = createRng(hashSeed(seed, `life-topup-${zone.id}`))
+      const want = Math.round((PLAN[zone.id] * (zone.to - zone.from)) / 100) - (info.byDistrict[zone.id] || 0)
+      const span = (zone.to - zone.from) / Math.max(want, 1)
+      let placed = 0
+      const men = new Set()
+      for (let k = 0; k < want; k++) {
+        for (let tries = 0; tries < 6; tries++) {
+          const s = zone.from + (k + 0.5 + (rngZ() - 0.5) * 0.8) * span
+          let side = zone.sides ? pick(rngZ, zone.sides) : rngZ() < 0.5 ? -1 : 1
+          const off = zone.off[0] + rngZ() * (zone.off[1] - zone.off[0])
+          // within reach of the driven lane: the footpath across the road (when the district has both)
+          if (!zone.sides && Math.abs(side * off - route.laneOffset(s, true)) < LANE_ROOM) side = -side
+          const kind = pick(rngZ, zone.cast.filter(c => c !== 'jogger' && c !== 'school'))
+          const v = Math.floor(rngZ() * CAST[kind].length)
+          const turn = rngZ() < 0.5 ? 0 : Math.PI
+          const lean = (rngZ() - 0.5) * 0.7
+          const rank = 0.1 + rngZ() * 0.6
+          const pose = route.poseAt(s, side * off)
+          if (Math.abs(side * off - route.laneOffset(s, true)) < LANE_ROOM) continue
+          if (!standing(pose.x, pose.z, 0.35) || crowded(pose.x, pose.z)) continue
+          // Delhi: one in two a man going to the office (the two of them in turn), the women as drawn
+          const man = zone.id === 'delhi' && placed % 2 === 0
+          const model = man ? cast(kind, v, true, men, ['office']) : CAST[kind][v]
+          if (man) men.add(model)
+          person(model, pose.x, pose.z, pose.heading + turn + lean, zone.id, { rank })
+          mark(pose.x, pose.z, 1.5)
+          placed++
+          break
+        }
+      }
+    }
+
+    // India Gate: pairs and threes on the lawns either side of the avenue and on the forecourt round the gate
+    const gate = layout.sites.find(site => site.id === 'indiagate')
+    if (gate) {
+      const rngV = createRng(hashSeed(seed, 'life-visitors-indiagate'))
+      // [x off the axis, z]: the avenue's lawns from 45 m short of the forecourt, then the forecourt's front and side
+      const spots = [[-8, -38], [8.5, -14], [-8, 12], [8, 34], [-11, 56], [12, 57], [14, 74]]
+      let shown = 0
+      for (const [dx, z0] of spots) {
+        const n = rngV() < 0.6 ? 2 : 3
+        const cx = gate.x + dx + (rngV() - 0.5) * 2
+        const cz = z0 + (rngV() - 0.5) * 4
+        // most face the gate, some each other
+        const toGate = rngV() < 0.65
+        const t0 = rngV() * TAU
+        const members = []
+        for (let i = 0; i < n; i++) {
+          const t = t0 + (i / n) * TAU
+          const r = n === 2 ? 0.6 : 0.75
+          const x = cx + Math.sin(t) * r
+          const z = cz + Math.cos(t) * r
+          const kind = pick(rngV, VISITORS)
+          const v = Math.floor(rngV() * CAST[kind].length)
+          const look = toGate ? Math.atan2(gate.x - x, gate.z - z) : Math.atan2(cx - x, cz - z)
+          const yaw = look + (rngV() - 0.5) * 0.5
+          const rank = 0.1 + rngV() * 0.4
+          members.push({ x, z, kind, v, yaw, rank })
+        }
+        if (crowded(cx, cz, 1.5)) continue
+        const used = new Set()
+        for (const m of members) {
+          if (!standing(m.x, m.z, 0.35)) continue
+          // a man and a woman in turn; a man of a kind with none goes to the office or flies a kite, and a woman
+          // whose kind's one woman is taken wears a sari or a salwar kameez
+          const man = shown++ % 2 === 0
+          const model = cast(m.kind, m.v, man, used, man ? (m.v % 2 ? ['kite', 'office'] : ['office', 'kite']) : m.v % 2 ? ['salwar', 'sari'] : ['sari', 'salwar'])
+          used.add(model)
+          person(model, m.x, m.z, m.yaw, 'indiagate', { rank: m.rank })
+        }
+        mark(cx, cz, 3)
+      }
+    }
+  }
+  scatter.plan.generator(75, topUps)
 
   return {
     stats: () => ({ ...info }),

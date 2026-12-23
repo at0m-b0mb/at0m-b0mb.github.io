@@ -64,6 +64,19 @@ const ROOM = { wait: 1.5, turn: 1.4, keep: 0.85, push: 3.2, hullW: 0.65 }
 const CROWD = { sep: 0.6, turn: 1, pose: 0.3, reach: 36 }
 /** A walker's path keeps this far from where anyone else stands (centre to centre; path points 1 m apart, so nobody stands within 0.35 m of the line). */
 const PATH_ROOM = 0.6
+/**
+ * Standing room (createStanding): how far someone found inside a solid may step out, the rings tried, the room kept
+ * round the body there, the room kept from everyone's place and path, how far a fixed floor may stand over the feet
+ * (the life QA's 0.2 m, less a stride's bob), the reach from the camera, how close to someone's place or path a
+ * collider that comes in later must reach to have them checked against it, and the steps of a path looked at
+ * together. Its time: at most `ms` a frame, and no more than what the last frame left of `frame` (the rest of the
+ * motion's work), though never under `least`; only while someone waits for a check. Colliders that come in with their
+ * centre within `near` + `wide` of the camera are taken in at once, and whoever they reach within `near` of it is
+ * checked against them on that frame, outside that time (the new colliders only, for the few people they reach).
+ */
+const STAND = { out: 4, ring: 0.5, body: 0.3, clear: 0.9, floor: 0.19, reach: 160, margin: 1, run: 8, ms: 1, frame: 2.5, least: 0.25, near: 60, wide: 40 }
+/** Left where they are placed, as the life QA leaves them: the seated and the chai seller. */
+const SEATED = /^(StoopSitters|BenchElder|ElderReader|CricketKids|QuadStudents|PierFisher|ChaiSeller)/
 
 /**
  * Animal rules: [kind, model(s), from, to, per 100 m, [min, max] offset past the road edge, extras].
@@ -365,6 +378,7 @@ export async function create(ctx) {
         a.pause = pause
         a.jog = jog
         a.tw = (-lo) / a.v // the clock starts with the figure at its home
+        a.home = -lo // where its home is in pts (the standing room may cut the path back round it)
         a.back = 0
         rec._a = a
         info.walkers++
@@ -382,6 +396,7 @@ export async function create(ctx) {
 
   // ------------------------------------------------------------------------------------------ the guard
   const guard = createGuard()
+  const standing = createStanding()
 
   function createGuard() {
     const physics = ctx.physics
@@ -421,7 +436,7 @@ export async function create(ctx) {
         if (!chunk.live) continue
         for (const inst of chunk.live) {
           const rec = inst.record
-          if (rec.twinOf || (rec.sink || 0) > 0.3) continue
+          if (rec.twinOf || rec.hidden || (rec.sink || 0) > 0.3) continue
           const kind = rec.owner === 'person' ? 'person' : rec.owner === 'fauna' && BIG_ANIMALS.test(rec.model) && !rec.collide ? 'animal' : null
           if (!kind) continue
           const [x, z] = poseOf(rec)
@@ -491,11 +506,769 @@ export async function create(ctx) {
     }
   }
 
+  // ------------------------------------------------------------------------------------------ standing room
+  /**
+   * Nobody stands or walks inside a wall. The plan cannot see every solid: a landmark's colliders come with its
+   * pack and the scatter's with their chunk, after the people were planned, and life.js lets people stand against
+   * buildings (their footprints in the exclusion grid are drawn wider than the walls), so some stood inside the
+   * towers of Times Square, the Charging Bull's plinth and a scatter block. Each person near the camera is checked
+   * against the fixed colliders once they are there, the way the life QA checks them: nothing solid 1 m or 1.5 m
+   * over the feet, and no fixed floor (the ground, the sites; not the scatter's pieces) more than STAND.floor over
+   * them. A walker whose path runs into a solid walks the free stretch round its home (its home inside: the
+   * longest free stretch); one left with less than 4 m stands at the free spot of its path nearest its home;
+   * anyone else inside steps out to the nearest roomy spot within STAND.out m (off the carriageways, out of the
+   * water, clear of everyone's place and path); one with nowhere to go is put away (scaled to nothing, so a chunk
+   * that loads again keeps them away). After that, someone is checked again only against a collider that comes in
+   * later (a pack or a chunk) and reaches their place or path, and against that one only. The checks take at most
+   * STAND.ms a frame, nearest the camera first; a walker's path is looked at STAND.run steps at a time (bandFree),
+   * point by point only where something stands near it. Only records that already exist move: nothing is planned
+   * again and no random draw changes. The seated (stoops, benches, the quad, the pier) and the chai seller are left
+   * as they are, as the QA leaves them.
+   */
+  function createStanding() {
+    const R = ctx.RAPIER
+    const world = ctx.physics && ctx.physics.world
+    const none = { tick: () => false, stats: () => null }
+    if (!R || !world || !R.QueryFilterFlags || typeof world.intersectionsWithPoint !== 'function' || typeof world.castRay !== 'function') return none
+    const QF = R.QueryFilterFlags.EXCLUDE_KINEMATIC | R.QueryFilterFlags.EXCLUDE_DYNAMIC | R.QueryFilterFlags.EXCLUDE_SENSORS
+    const ray = new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 })
+    const shapes = typeof world.intersectionsWithShape === 'function' && Boolean(R.Cuboid)
+    // a thin upright strip along a path's step, from just under 1 m to 1.6 m over the feet: what a figure's middle
+    // sweeps through between two samples (a pole or a post can stand between them)
+    const STRIP = { w: 0.02, h: 0.33, l: 0.56, y: 1.27 }
+    const strip = shapes ? new R.Cuboid(STRIP.w, STRIP.h, STRIP.l) : null
+    // Rapier's shape kinds (its ShapeType numbers, should a build not export the enum)
+    const SHAPE = R.ShapeType || { Ball: 0, Cuboid: 1, Capsule: 2, TriMesh: 6, HeightField: 7, ConvexPolyhedron: 9, Cylinder: 10, Cone: 11, RoundCuboid: 12, RoundCylinder: 14, RoundCone: 15, RoundConvexPolyhedron: 16 }
+    const ROUND = new Set([SHAPE.RoundCuboid, SHAPE.RoundCylinder, SHAPE.RoundCone, SHAPE.RoundConvexPolyhedron])
+    const _sm = new THREE.Matrix4()
+    const _sq = new THREE.Quaternion()
+    const _sp = new THREE.Vector3()
+    const _ss = new THREE.Vector3()
+    const _up = new THREE.Vector3(0, 1, 0)
+    const _at = { x: 0, y: 0, z: 0 }
+    const _turn = { x: 0, y: 0, z: 0, w: 1 }
+    const seen = new THREE.Vector3()
+    const NONE = []
+    const st = { epoch: 0, checked: 0, rechecked: 0, bands: 0, close: 0, trimmed: 0, stood: 0, moved: 0, away: 0, ms: 0, max: 0, busy: 0 }
+    let count = -1
+    let stale = false
+    let liveN = -1
+    let since = SCAN_EVERY
+    let cells = null
+    /** Who waits for a check, nearest the camera first (queue from qi on), and whether that list is due again. */
+    let queue = []
+    let qi = 0
+    let due = true
+    /**
+     * The end of the frame's time for the checks (tick): a check still going then stops at its next step (a run of a
+     * path, a spot tried to step out to) and goes on the next frame, after at least one step each frame.
+     */
+    let deadline = Infinity
+    let went = 0
+    const late = () => went++ > 0 && performance.now() >= deadline
+    /** The colliders come in that may reach someone checked (see arrived), oldest first (from pi on); those near the camera (urgent) at once. */
+    let pending = []
+    let pi = 0
+    let urgent = []
+    /** The colliders met so far (Rapier keeps one object per collider for its life), so each new one is noticed once. */
+    const met = new WeakSet()
+    /** The scatter's colliders (its props, buildings and parked cars), left out of the floor test as the QA leaves them. */
+    const owned = new WeakSet()
+    /** For each loaded chunk's set of instances, its size when their colliders were last added to `owned`. */
+    const marked = new WeakMap()
+    /**
+     * Everyone checked: rec._fp holds the bounds of their place and path, rec._new the colliders come in since that
+     * reach them ({ col, b }: the collider and its bounds on the ground).
+     */
+    const done = new Set()
+
+    // where everyone stands and walks, in 4 m cells: nobody is moved onto someone else's place or path. Made before
+    // the first check (as everyone was planned), a chunk of the plan at a time within the frame's time (fill)
+    const cellKey = (x, z) => `${Math.floor(x / 4)},${Math.floor(z / 4)}`
+    const mark = (rec, x, z) => {
+      if (!cells) return
+      const k = cellKey(x, z)
+      if (!cells.has(k)) cells.set(k, [])
+      cells.get(k).push({ rec, x, z })
+    }
+    let filling = null
+    let filled = false
+    /** Add the plan's chunks to the cells until `until` (all of them with none): true once every chunk is in. */
+    function fill(until) {
+      if (filled) return true
+      if (!cells) {
+        cells = new Map()
+        filling = scatter.plan.chunks.values()
+      }
+      for (;;) {
+        const next = filling.next()
+        if (next.done) break
+        for (const rec of next.value.records) {
+          if (rec.owner !== 'person' || rec.hidden) continue
+          mark(rec, rec.x, rec.z)
+          if (rec._a && rec._a.pts) for (const pt of rec._a.pts) mark(rec, pt.x, pt.z)
+        }
+        if (until !== undefined && performance.now() >= until) return false
+      }
+      filling = null
+      filled = true
+      return true
+    }
+    function taken(self, x, z) {
+      if (!filled) fill()
+      const i = Math.floor(x / 4)
+      const j = Math.floor(z / 4)
+      for (let di = -1; di <= 1; di++) {
+        for (let dj = -1; dj <= 1; dj++) {
+          for (const e of cells.get(`${i + di},${j + dj}`) || []) if (e.rec !== self && !e.rec.hidden && Math.hypot(e.x - x, e.z - z) < STAND.clear) return true
+        }
+      }
+      return false
+    }
+
+    // The tests. Each asks every fixed collider (a Rapier query), or with `cols` those colliders alone (someone
+    // checked before, against the colliders come in since); an empty `cols` has nothing to find.
+    // Rapier answers queries from the last step: physics.js folds the colliders come in since into its queries (a step
+    // of no length) before its own ray when they are stale, so a ray far under the world does it before the first
+    // query that asks every collider (only then: the checks against `cols` ask each collider itself)
+    const current = () => {
+      if (!stale) return
+      stale = false
+      if (typeof ctx.physics.raycastDown === 'function') ctx.physics.raycastDown(seen.x, seen.z, 1, -1e4)
+    }
+    const solidAt = (x, y, z, cols) => {
+      _at.x = x
+      _at.y = y
+      _at.z = z
+      if (cols) {
+        for (const col of cols) if (col.containsPoint(_at)) return true
+        return false
+      }
+      current()
+      let hit = false
+      world.intersectionsWithPoint(_at, () => ((hit = true), false), QF)
+      return hit
+    }
+    /** True when a fixed collider (or one of `cols`) meets `shape` at (x, y, z), turned by yaw about the upright. */
+    function touches(shape, x, y, z, yaw, cols) {
+      _at.x = x
+      _at.y = y
+      _at.z = z
+      _turn.y = Math.sin(yaw / 2)
+      _turn.w = Math.cos(yaw / 2)
+      if (cols) {
+        for (const col of cols) if (col.intersectsShape(shape, _at, _turn)) return true
+        return false
+      }
+      current()
+      let hit = false
+      world.intersectionsWithShape(_at, _turn, shape, () => ((hit = true), false), QF)
+      return hit
+    }
+    /** No fixed floor (the ground, the sites; not the scatter's pieces) more than STAND.floor over feet at y on ground g. */
+    function floorOk(x, y, z, g, cols) {
+      ray.origin = { x, y: y + 1.2, z }
+      if (cols) {
+        for (const col of cols) {
+          if (owned.has(col)) continue
+          const toi = col.castRay(ray, 4, true)
+          if (toi >= 0 && y + 1.2 - toi - g > STAND.floor) return false
+        }
+        return true
+      }
+      current()
+      const hit = world.castRay(ray, 4, true, QF, undefined, undefined, undefined, col => !owned.has(col))
+      if (!hit) return true
+      return y + 1.2 - (hit.timeOfImpact ?? hit.toi) - g <= STAND.floor
+    }
+    /** True when a figure whose feet sink `sink` can stand at (x, z): no solid in its body, no floor over its feet. */
+    function roomAt(x, z, sink, cols) {
+      if (cols && !cols.length) return true
+      const g = ctx.terrain.heightAt(x, z)
+      const y = g - sink
+      if (solidAt(x, y + 1, z, cols) || solidAt(x, y + 1.5, z, cols)) return false
+      return floorOk(x, y, z, g, cols)
+    }
+    /** True when nothing solid stands across the step from a to b at a figure's middle height (see strip), nor a floor at its middle. */
+    function stepFree(a, b, sink, cols) {
+      if (cols && !cols.length) return true
+      const mx = (a.x + b.x) / 2
+      const mz = (a.z + b.z) / 2
+      if (!strip) return roomAt(mx, mz, sink, cols)
+      const ga = ctx.terrain.heightAt(a.x, a.z)
+      const gb = ctx.terrain.heightAt(b.x, b.z)
+      const gm = ctx.terrain.heightAt(mx, mz)
+      if (touches(strip, mx, (ga + gb) / 2 - sink + STRIP.y, mz, Math.atan2(b.x - a.x, b.z - a.z), cols)) return false
+      // the strip holds the body's middle along the whole step, unless the ground bends under it
+      if (Math.abs(gm - (ga + gb) / 2) > 0.05 && (solidAt(mx, gm - sink + 1, mz, cols) || solidAt(mx, gm - sink + 1.5, mz, cols))) return false
+      return floorOk(mx, gm - sink, mz, gm, cols)
+    }
+    /** As roomAt, with room for the body round it too (a spot someone steps out to). */
+    const roomy = (x, z, sink) => roomAt(x, z, sink) && [0, 1, 2, 3].every(k => roomAt(x + Math.sin(k * (Math.PI / 2)) * STAND.body, z + Math.cos(k * (Math.PI / 2)) * STAND.body, sink))
+
+    /**
+     * A first look at the steps i0..i1 of a path, in one query: true when nothing fixed (or none of `cols`) stands in
+     * the band their bodies and floors take up, an upright box round every point and strip of them from STAND.floor
+     * over the lowest ground to the top of the strips over the highest feet. Then every point and step there passes
+     * roomAt and stepFree too; when something stands in the band, those decide.
+     */
+    function bandFree(pts, i0, i1, sink, cols) {
+      if (cols && !cols.length) return true
+      const a = pts[i0]
+      const b = pts[i1]
+      const cx = (a.x + b.x) / 2
+      const cz = (a.z + b.z) / 2
+      const yaw = Math.atan2(b.x - a.x, b.z - a.z)
+      const ux = Math.sin(yaw)
+      const uz = Math.cos(yaw)
+      let along = 0
+      let across = 0
+      let lo = Infinity
+      let hi = -Infinity
+      const take = (x, z) => {
+        along = Math.max(along, Math.abs((x - cx) * ux + (z - cz) * uz))
+        across = Math.max(across, Math.abs((x - cx) * uz - (z - cz) * ux))
+      }
+      for (let i = i0; i <= i1; i++) {
+        const p = pts[i]
+        take(p.x, p.z)
+        const g = ctx.terrain.heightAt(p.x, p.z)
+        lo = Math.min(lo, g)
+        hi = Math.max(hi, g)
+        if (i === i0) continue
+        // the step before this point: its middle's ground, and the strip's four corners
+        const q = pts[i - 1]
+        const mx = (p.x + q.x) / 2
+        const mz = (p.z + q.z) / 2
+        const gm = ctx.terrain.heightAt(mx, mz)
+        lo = Math.min(lo, gm)
+        hi = Math.max(hi, gm)
+        const sl = Math.hypot(p.x - q.x, p.z - q.z) || 1
+        const sx = (p.x - q.x) / sl
+        const sz = (p.z - q.z) / sl
+        for (const [l, w] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) take(mx + sx * STRIP.l * l + sz * STRIP.w * w, mz + sz * STRIP.l * l - sx * STRIP.w * w)
+      }
+      const y0 = lo + STAND.floor - 0.01
+      const y1 = hi - sink + STRIP.y + STRIP.h + 0.01
+      st.bands++
+      return !touches(new R.Cuboid(across + 0.01, (y1 - y0) / 2, along + 0.01), cx, (y0 + y1) / 2, cz, yaw, cols)
+    }
+
+    /** The entries of `fresh` ({ col, b }) whose bounds come within STAND.margin of x0..x1, z0..z1 (all, when a bound is unknown). */
+    function within(fresh, x0, z0, x1, z1) {
+      let out = NONE
+      const m = STAND.margin
+      for (const e of fresh) {
+        const b = e.b
+        if (b && (x0 - m > b[2] || x1 + m < b[0] || z0 - m > b[3] || z1 + m < b[1])) continue
+        if (out === NONE) out = []
+        out.push(e)
+      }
+      return out
+    }
+    const colsOf = entries => (entries.length ? entries.map(e => e.col) : NONE)
+    const colsAt = (fresh, x, z) => (fresh ? colsOf(within(fresh, x, z, x, z)) : undefined)
+
+    /** Which points of a walker's path have room, the steps either side included (a run of STAND.run steps at a time). */
+    function* pathRoom(pts, sink, fresh) {
+      const n = pts.length
+      const room = new Array(n)
+      const ok = new Array(n).fill(true)
+      for (let i0 = 0; i0 < Math.max(n - 1, 1); i0 += STAND.run) {
+        if (late()) yield
+        const i1 = Math.min(i0 + STAND.run, n - 1)
+        let near
+        let cols
+        if (fresh) {
+          let x0 = Infinity
+          let x1 = -Infinity
+          let z0 = Infinity
+          let z1 = -Infinity
+          for (let i = i0; i <= i1; i++) {
+            x0 = Math.min(x0, pts[i].x)
+            x1 = Math.max(x1, pts[i].x)
+            z0 = Math.min(z0, pts[i].z)
+            z1 = Math.max(z1, pts[i].z)
+          }
+          near = within(fresh, x0, z0, x1, z1)
+          if (!near.length) continue
+          cols = colsOf(near)
+        }
+        if (bandFree(pts, i0, i1, sink, cols)) continue
+        st.close++
+        for (let i = i0; i <= i1; i++) if (room[i] === undefined) room[i] = roomAt(pts[i].x, pts[i].z, sink, near && colsAt(near, pts[i].x, pts[i].z))
+        for (let i = i0 + 1; i <= i1; i++) {
+          if (room[i - 1] === false && room[i] === false) continue
+          const p = pts[i - 1]
+          const q = pts[i]
+          const stepCols = near && colsOf(within(near, Math.min(p.x, q.x), Math.min(p.z, q.z), Math.max(p.x, q.x), Math.max(p.z, q.z)))
+          if (!stepFree(p, q, sink, stepCols)) ok[i - 1] = ok[i] = false
+        }
+      }
+      for (let i = 0; i < n; i++) if (room[i] === false) ok[i] = false
+      return ok
+    }
+
+    /** The nearest roomy spot within STAND.out of (x, z), tried in rings, the first bearing toward the road (a spot at a time). */
+    function* stepOut(rec, x, z, sink) {
+      const n = route.nearest(x, z)
+      const p = route.poseAt(n.s, 0)
+      const t0 = Math.atan2(p.x - x, p.z - z)
+      for (let r = STAND.ring; r <= STAND.out + 1e-6; r += STAND.ring) {
+        for (let k = 0; k < 16; k++) {
+          if (late()) yield
+          const t = t0 + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * (TAU / 16)
+          const tx = x + Math.sin(t) * r
+          const tz = z + Math.cos(t) * r
+          if (barred(tx, tz) || wet(tx, tz) || !offRoad(tx, tz, 0.7) || taken(rec, tx, tz)) continue
+          if (roomy(tx, tz, sink)) return [tx, tz]
+        }
+      }
+      return null
+    }
+
+    /** Rewrite an instance where its record now stands (put away: scaled to nothing, under the ground). */
+    function rewrite(inst, rec) {
+      if (!inst || !scatter.live.has(inst)) return
+      const g = rec.y ?? ctx.terrain.heightAt(rec.x, rec.z)
+      _sq.setFromAxisAngle(_up, rec.yaw || 0)
+      _sp.set(rec.x, g - (rec.sink ?? 0.05) - (rec.hidden ? 60 : 0), rec.z)
+      _ss.set(rec.sx ?? rec.scale ?? 1, rec.sy ?? rec.scale ?? 1, rec.sz ?? rec.scale ?? 1)
+      _sm.compose(_sp, _sq, _ss)
+      const parts = inst.model.parts
+      for (let k = 0; k < parts.length; k++) parts[k].mesh.setMatrixAt(inst.ids[k], _sm)
+      inst.x = rec.x
+      inst.z = rec.z
+    }
+    function moveTo(rec, inst, x, z) {
+      rec.x = x
+      rec.z = z
+      mark(rec, x, z)
+      const a = rec._a
+      if (a) {
+        a.x = a.out.x = x
+        a.z = a.out.z = z
+        a.y0 = null
+        a.dirty = true
+      }
+      rewrite(inst, rec)
+    }
+    function putAway(rec, inst) {
+      rec.hidden = true
+      rec.sx = rec.sy = rec.sz = 0.001
+      rewrite(inst, rec)
+      st.away++
+    }
+    /** A walker left without room to walk stands where it is told to. */
+    function stand(rec, inst, x, z) {
+      const a = rec._a
+      if (a && a.kind === 'walker') {
+        a.kind = 'person'
+        a.range = 38
+        a.pts = a.cum = null
+        a.sx = a.sz = a.wx = a.wz = a.psx = a.psz = 0
+        a.aw = null
+        a.gait = 0
+        a.air = false
+        a.yaw = rec.yaw
+      }
+      moveTo(rec, inst, x, z)
+      st.stood++
+    }
+
+    function* checkPath(rec, inst, a, sink, fresh) {
+      const pts = a.pts
+      const n = pts.length
+      const ok = yield* pathRoom(pts, sink, fresh)
+      if (ok.every(Boolean)) return
+      const h = Math.min(Math.max(a.home ?? 0, 0), n - 1)
+      const runs = []
+      for (let i = 0; i < n; i++) {
+        if (!ok[i]) continue
+        let j = i
+        while (j + 1 < n && ok[j + 1]) j++
+        runs.push([i, j])
+        i = j
+      }
+      const length = ([i, j]) => a.cum[j] - a.cum[i]
+      const off = ([i, j]) => Math.abs(i + j - 2 * h)
+      const run = runs.find(([i, j]) => i <= h && h <= j) || runs.sort((u, v) => length(v) - length(u) || off(u) - off(v))[0]
+      if (!run) {
+        const spot = yield* stepOut(rec, rec.x, rec.z, sink)
+        if (spot) stand(rec, inst, spot[0], spot[1])
+        else putAway(rec, inst)
+        return
+      }
+      const [i0, i1] = run
+      const home = Math.min(Math.max(h, i0), i1)
+      if (length(run) < 4 - 1e-6) {
+        stand(rec, inst, pts[home].x, pts[home].z)
+        return
+      }
+      // the path cut back to the run, the clock set so the figure starts at its home (as when it was planned)
+      a.pts = pts.slice(i0, i1 + 1)
+      a.cum = [0]
+      for (let i = 1; i < a.pts.length; i++) a.cum.push(a.cum[i - 1] + Math.hypot(a.pts[i].x - a.pts[i - 1].x, a.pts[i].z - a.pts[i - 1].z))
+      a.len = a.cum[a.cum.length - 1]
+      a.home = home - i0
+      a.tw = a.cum[a.home] / a.v
+      a.back = 0
+      a.held = 0
+      a.lx = a.lz = undefined
+      if (home !== h) moveTo(rec, inst, a.pts[a.home].x, a.pts[a.home].z)
+      a.x = a.pts[a.home].x
+      a.z = a.pts[a.home].z
+      a.dirty = true
+      st.trimmed++
+    }
+
+    /** The bounds of someone's place and path (a path only ever gets shorter, so they hold until the next check). */
+    function footprint(rec) {
+      let x0 = rec.x
+      let x1 = rec.x
+      let z0 = rec.z
+      let z1 = rec.z
+      const a = rec._a
+      if (a && a.kind === 'walker' && a.pts) {
+        for (const p of a.pts) {
+          x0 = Math.min(x0, p.x)
+          x1 = Math.max(x1, p.x)
+          z0 = Math.min(z0, p.z)
+          z1 = Math.max(z1, p.z)
+        }
+      }
+      rec._fp = [x0, z0, x1, z1]
+    }
+
+    /**
+     * Check someone: against every fixed collider, or with `fresh` against those come in since their last check. A
+     * step at a time (a generator, see deadline); all it changes it changes after its last step, at once.
+     */
+    function* check(rec, inst, fresh) {
+      if (fresh) st.rechecked++
+      else st.checked++
+      const sink = rec.sink ?? 0.05
+      const a = rec._a
+      if (a && a.kind === 'walker' && a.pts) yield* checkPath(rec, inst, a, sink, fresh)
+      else if (!roomAt(rec.x, rec.z, sink, colsAt(fresh, rec.x, rec.z))) {
+        const spot = yield* stepOut(rec, rec.x, rec.z, sink)
+        if (spot) {
+          moveTo(rec, inst, spot[0], spot[1])
+          st.moved++
+        } else putAway(rec, inst)
+      }
+      if (rec.hidden) {
+        done.delete(rec)
+        return
+      }
+      footprint(rec)
+      done.add(rec)
+    }
+    /**
+     * Start someone's check. A first check counts them in `done` at once, their place and path grown by how far they
+     * may step out, so a collider that comes in while it goes on (over several frames) is held against them after.
+     */
+    function begin(rec, inst) {
+      if (!rec._fp) {
+        footprint(rec)
+        const f = rec._fp
+        rec._fp = [f[0] - STAND.out, f[1] - STAND.out, f[2] + STAND.out, f[3] + STAND.out]
+        rec._new = null
+        done.add(rec)
+        return { it: check(rec, inst), inst, fresh: null }
+      }
+      const fresh = rec._new.filter(e => e.col.isValid())
+      rec._new = null
+      return fresh.length ? { it: check(rec, inst, fresh), inst, fresh } : null
+    }
+    /** Drop a check that has not finished (it has changed nothing yet): a first one starts again, the colliders of another wait again. */
+    function drop(rec) {
+      const job = rec._job
+      rec._job = null
+      if (!job) return
+      if (job.fresh) rec._new = rec._new ? job.fresh.concat(rec._new) : job.fresh
+      else {
+        rec._fp = rec._new = null
+        done.delete(rec)
+      }
+    }
+
+    /** A shape's bounds on the ground, [x0, z0, x1, z1] (null for a kind of shape not listed here: it reaches everyone). */
+    function boundsOf(col) {
+      const type = col.shapeType()
+      let cx = 0
+      let cy = 0
+      let cz = 0
+      let hx
+      let hy
+      let hz
+      if (type === SHAPE.Cuboid || type === SHAPE.RoundCuboid) {
+        const h = col.halfExtents()
+        if (!h) return null
+        hx = h.x
+        hy = h.y
+        hz = h.z
+      } else if (type === SHAPE.Ball) hx = hy = hz = col.radius()
+      else if (type === SHAPE.Capsule) {
+        hx = hz = col.radius()
+        hy = col.halfHeight() + hx
+      } else if (type === SHAPE.Cylinder || type === SHAPE.Cone || type === SHAPE.RoundCylinder || type === SHAPE.RoundCone) {
+        hx = hz = col.radius()
+        hy = col.halfHeight()
+      } else if (type === SHAPE.TriMesh || type === SHAPE.ConvexPolyhedron || type === SHAPE.RoundConvexPolyhedron) {
+        const v = col.vertices()
+        if (!v || v.length < 3) return null
+        const lo = [Infinity, Infinity, Infinity]
+        const hi = [-Infinity, -Infinity, -Infinity]
+        for (let i = 0; i < v.length; i++) {
+          const k = i % 3
+          if (v[i] < lo[k]) lo[k] = v[i]
+          if (v[i] > hi[k]) hi[k] = v[i]
+        }
+        cx = (lo[0] + hi[0]) / 2
+        cy = (lo[1] + hi[1]) / 2
+        cz = (lo[2] + hi[2]) / 2
+        hx = (hi[0] - lo[0]) / 2
+        hy = (hi[1] - lo[1]) / 2
+        hz = (hi[2] - lo[2]) / 2
+      } else if (type === SHAPE.HeightField) {
+        // the corridor's ground, one per chunk (physics.js), upright: its heights do not change its bounds on the ground
+        const s = col.heightfieldScale()
+        if (!s) return null
+        hx = s.x / 2
+        hy = 0
+        hz = s.z / 2
+      } else return null
+      if (!Number.isFinite(hx + hy + hz)) return null
+      const r = ROUND.has(type) ? col.roundRadius() || 0 : 0
+      hx += r
+      hy += r
+      hz += r
+      const t = col.translation()
+      const { x, y, z, w } = col.rotation()
+      // the box turned with the collider: each axis on the ground takes the turned half sizes
+      const m00 = 1 - 2 * (y * y + z * z)
+      const m01 = 2 * (x * y - z * w)
+      const m02 = 2 * (x * z + y * w)
+      const m20 = 2 * (x * z - y * w)
+      const m21 = 2 * (y * z + x * w)
+      const m22 = 1 - 2 * (x * x + y * y)
+      const ex = Math.abs(m00) * hx + Math.abs(m01) * hy + Math.abs(m02) * hz
+      const ez = Math.abs(m20) * hx + Math.abs(m21) * hy + Math.abs(m22) * hz
+      const px = t.x + m00 * cx + m01 * cy + m02 * cz
+      const pz = t.z + m20 * cx + m21 * cy + m22 * cz
+      return [px - ex, pz - ez, px + ex, pz + ez]
+    }
+    /** A collider just come in: whoever was checked and stands or walks within its reach is checked against it (true: someone is). */
+    function arrived(col) {
+      if (!col.isValid() || col.isSensor()) return false
+      const body = col.parent()
+      if (body && !body.isFixed()) return false
+      let b = null
+      try {
+        b = boundsOf(col)
+      } catch (e) {
+        b = null
+      }
+      const m = STAND.margin
+      let any = false
+      for (const rec of done) {
+        const f = rec._fp
+        if (b && (f[0] - m > b[2] || f[2] + m < b[0] || f[1] - m > b[3] || f[3] + m < b[1])) continue
+        if (!rec._new) rec._new = []
+        rec._new.push({ col, b })
+        any = true
+      }
+      return any
+    }
+
+    /** The bounds of a chunk's records (the plan's chunks of CHUNK m; kept while their number holds). */
+    const spans = new WeakMap()
+    function spanOf(chunk) {
+      let b = spans.get(chunk)
+      if (!b || b.n !== chunk.records.length) {
+        b = { n: chunk.records.length, x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity }
+        for (const r of chunk.records) {
+          b.x0 = Math.min(b.x0, r.x)
+          b.x1 = Math.max(b.x1, r.x)
+          b.z0 = Math.min(b.z0, r.z)
+          b.z1 = Math.max(b.z1, r.z)
+        }
+        spans.set(chunk, b)
+      }
+      return b
+    }
+    /**
+     * Who waits for a check within STAND.reach of the camera (never checked, or checked before a collider came in that
+     * reaches them), nearest first. On the way the colliders of every chunk's instances spawned since join `owned`
+     * (a loaded chunk's set of instances only grows). Chunks whose records all lie farther than the reach are passed over.
+     */
+    function rebuild() {
+      queue = []
+      qi = 0
+      const far = STAND.reach + 1
+      for (const chunk of scatter.plan.chunks.values()) {
+        const live = chunk.live
+        if (!live) continue
+        if (marked.get(live) !== live.size) {
+          marked.set(live, live.size)
+          for (const inst of live) for (const h of inst.handles || []) if (h && typeof h === 'object') owned.add(h)
+        }
+        const b = spanOf(chunk)
+        if (seen.x < b.x0 - far || seen.x > b.x1 + far || seen.z < b.z0 - far || seen.z > b.z1 + far) continue
+        for (const inst of live) {
+          const rec = inst.record
+          if (rec.owner !== 'person' || rec.hidden || (rec._fp && !rec._new && !rec._job) || SEATED.test(rec.model)) continue
+          const d = Math.hypot(inst.x - seen.x, inst.z - seen.z)
+          if (d < STAND.reach) queue.push({ rec, inst, d })
+        }
+      }
+      queue.sort((u, v) => u.d - v.d)
+    }
+    /**
+     * Someone checked who is now far from the camera (out past the reach) is let go: they are checked in full again
+     * when they come back within reach, so the colliders that come in meanwhile (all of them, after a jump) need not
+     * be held against them.
+     */
+    function forget() {
+      const far = STAND.reach + 40
+      for (const rec of done) {
+        const f = rec._fp
+        if (seen.x > f[0] - far && seen.x < f[2] + far && seen.z > f[1] - far && seen.z < f[3] + far) continue
+        rec._fp = rec._new = rec._job = null
+        done.delete(rec)
+      }
+    }
+
+    return {
+      /**
+       * One frame's checks, in at most `spare` ms (at least one piece of work when there is any): returns true when
+       * someone was put away (the caller drops them from its lists).
+       */
+      tick(dt, spare = STAND.ms) {
+        const t0 = performance.now()
+        const until = t0 + spare
+        since += dt
+        const n = world.colliders.len()
+        const recount = n !== count
+        const spawned = scatter.live.size !== liveN
+        liveN = scatter.live.size
+        const scan = since >= SCAN_EVERY
+        if (recount || spawned || scan) {
+          ctx.renderer.camera.getWorldPosition(seen)
+          if (done.size) forget()
+        }
+        // the colliders that came in since the last look: on a change of their number, and every scan (a chunk out
+        // and one in); the queries take them in before they next ask every collider (current)
+        let added = false
+        if (recount || scan) {
+          count = n
+          const by = STAND.near + STAND.wide
+          world.colliders.forEach(col => {
+            if (met.has(col)) return
+            met.add(col)
+            added = true
+            if (!done.size) return
+            const t = col.translation()
+            if (Math.abs(t.x - seen.x) < by && Math.abs(t.z - seen.z) < by) urgent.push(col)
+            else pending.push(col)
+          })
+        }
+        if (recount || added) stale = true
+        if (added) st.epoch++
+        if (added || spawned || scan) {
+          since = 0
+          due = true
+        }
+        const away = st.away
+        let worked = false
+        const more = () => !worked || performance.now() < until
+        // the colliders come in near the camera at once, and whoever they reach near it is checked against them now (a
+        // check of theirs still going first): nobody stands inside a building that has just come in beside them
+        if (urgent.length) {
+          let hit = false
+          for (const col of urgent) if (arrived(col)) hit = true
+          urgent = []
+          worked = true
+          if (hit) {
+            rebuild()
+            due = false
+            for (const { rec, inst, d } of queue) {
+              if (d >= STAND.near) break
+              if (rec._job && rec._job.inst !== inst) drop(rec)
+              if (rec.hidden || !scatter.live.has(inst)) continue
+              if (rec._job) {
+                went = 0
+                while (!rec._job.it.next().done);
+                rec._job = null
+              }
+              if (!rec._fp || !rec._new || rec.hidden) continue
+              rec._job = begin(rec, inst)
+              if (!rec._job) continue
+              went = 0
+              while (!rec._job.it.next().done);
+              rec._job = null
+            }
+          }
+        }
+        // first who the new colliders reach, then the list of who waits, then the checks, nearest first
+        while (pi < pending.length && more()) {
+          if (arrived(pending[pi++])) due = true
+          worked = true
+        }
+        if (pi >= pending.length && pending.length) {
+          pending = []
+          pi = 0
+        }
+        if (due && more()) {
+          rebuild()
+          due = false
+          worked = true
+        }
+        // the cells first (before anyone is checked, so before anyone moves), then the checks
+        if (qi < queue.length && !filled && more()) {
+          fill(until)
+          worked = true
+        }
+        if (qi < queue.length && filled) {
+          st.busy++
+          deadline = until
+          while (qi < queue.length && more()) {
+            const { rec, inst } = queue[qi]
+            // someone whose instance went (a chunk out and in again) is checked afresh with the new one
+            if (rec._job && rec._job.inst !== inst) drop(rec)
+            if (rec.hidden || !scatter.live.has(inst)) {
+              qi++
+              continue
+            }
+            if (!rec._job && (!rec._fp || rec._new)) rec._job = begin(rec, inst)
+            if (!rec._job) {
+              qi++
+              continue
+            }
+            went = 0
+            worked = true
+            if (!rec._job.it.next().done) break
+            rec._job = null
+            qi++
+          }
+          deadline = Infinity
+        }
+        const ms = performance.now() - t0
+        st.ms += ms
+        if (ms > st.max) st.max = ms
+        return st.away !== away
+      },
+      stats: () => ({ ...st, ms: Math.round(st.ms * 10) / 10, max: Math.round(st.max * 1000) / 1000, queued: queue.length - qi, pending: pending.length - pi, done: done.size }),
+    }
+  }
+
   if (reduced) {
     return {
-      stats: () => ({ ...info, guarded: guard.stats ? guard.stats() : 0 }),
+      stats: () => ({ ...info, guarded: guard.stats ? guard.stats() : 0, standing: standing.stats() }),
       update(dt) {
         guard.update(Math.min(dt, 0.1))
+        standing.tick(Math.min(dt, 0.1))
       },
       dispose() {
         guard.dispose()
@@ -1187,6 +1960,7 @@ export async function create(ctx) {
       if (!chunk.live) continue
       for (const inst of chunk.live) {
         const rec = inst.record
+        if (rec.hidden) continue
         let a = rec._a
         if (!a) {
           if (rec.owner !== 'person' || rec._c) continue
@@ -1232,6 +2006,8 @@ export async function create(ctx) {
    * and the faster, the harder it brakes, and it lets go as soon as they have stepped aside.
    */
   let yieldAmount = 0
+  /** The milliseconds the last frame's motion took besides the standing room. */
+  let rest = 0
   function yieldTo(dt) {
     const v = ctx.vehicle
     let want = 0
@@ -1279,6 +2055,11 @@ export async function create(ctx) {
       scanT = 0
       scan()
     }
+    // nobody inside a wall (createStanding), in what the last frame left of STAND.frame; someone it puts away
+    // leaves every list at once
+    const ts = performance.now()
+    if (standing.tick(dt, clamp(STAND.frame - rest, STAND.least, STAND.ms))) active = active.filter(a => !a.rec.hidden)
+    const stood = performance.now() - ts
     crowd.length = 0
     crowdStamp++
     if (car.on) {
@@ -1306,11 +2087,12 @@ export async function create(ctx) {
     if (puppets) puppets.update(active, eye, park, restore, scatter.live)
     guard.update(dt)
     const ms = performance.now() - t0
+    rest = ms - stood
     info.ms = info.ms * 0.95 + ms * 0.05
   }
 
   return {
-    stats: () => ({ ...info, ms: Math.round(info.ms * 1000) / 1000, guarded: guard.stats ? guard.stats() : 0, jointed: puppets ? puppets.count() : 0 }),
+    stats: () => ({ ...info, ms: Math.round(info.ms * 1000) / 1000, guarded: guard.stats ? guard.stats() : 0, jointed: puppets ? puppets.count() : 0, standing: standing.stats() }),
     update,
     /** Test hook: where the people near the car stand now (walkers and bystanders). */
     probe: () => active.filter(a => a.kind === 'walker' || a.kind === 'person').map(a => ({ id: a.pid ?? (a.pid = ++pidCount), x: a.out.x, z: a.out.z, k: a.kind })),

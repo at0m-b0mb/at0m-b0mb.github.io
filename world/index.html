@@ -69,9 +69,10 @@
 
 <a class="skip" id="skip" href="../index.html">Skip to the portfolio</a>
 
+<!-- the fallback text is never drawn where a canvas works, yet Chrome still stops on a link inside it when Tabbing: kept out of the Tab order -->
 <canvas id="world" role="img" aria-label="A world to drive through in a small car, from a Delhi courtyard to the Capitol. Everything in it is also on the portfolio page.">
   This page draws a world in three dimensions and needs a browser that can do that.
-  Everything on it is also on the <a href="../index.html">portfolio page</a>.
+  Everything on it is also on the <a href="../index.html" tabindex="-1">portfolio page</a>.
 </canvas>
 
 <div id="ui"></div>

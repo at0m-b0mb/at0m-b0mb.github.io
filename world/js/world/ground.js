@@ -76,6 +76,12 @@ const STRETCH = 1500
  *   - the BaseballField, Park01 and Park03 (props.js frontage; their footprints as the scatter plans them):
  *     the ground fell up to 6.3 m under them; laid at their corners' mean, 1.5 m round the footprint.
  *     Park01's batter is 4 m on its +u side: the brick warehouse 2.8 m beyond it needs its land within 1.6 m.
+ *   - cinema-avenue (old bugs 2026-12-23): the Cinema of the avenue's left row (props.js CIVIC_ROWS; its footprint as
+ *     the scatter plans it) is 26.5 m deep where the row's midrise blocks are 16, so its back reached the harbour's
+ *     shore and the land fell 3.3 m under it, twice what its 1.5 m skirt covers: its doors stood 0.8-1.3 m into the
+ *     pavement and the back of its skirt 0.6 m over the land. Laid at the land at the middle of its front (the seat
+ *     puts its doors there), 1 m round the model and 0.3 m in front; the batter is at most 1.5 m toward the road and
+ *     2 m toward the midrise block 3 m beside it, and the shore's first metres keep their own fall to the water.
  */
 const SITE_LEVELS = [
   { id: 'taj', x: -5, z: 13.5, facingDeg: 0, u0: -57, u1: 57, v0: -72.5, v1: 72.5, y: 7.21, cap: { '+u': 8 }, ref: { r0: 130, r1: 210 } },
@@ -84,6 +90,7 @@ const SITE_LEVELS = [
   { id: 'baseball', x: 1442.56, z: -200.54, yaw: -1.573, u0: -29.91, u1: 29.91, v0: -26.25, v1: 26.25, y: 7.1 },
   { id: 'park-1', x: 1190.36, z: -301.74, yaw: 3.683, u0: -18.5, u1: 18.5, v0: -14.5, v1: 14.5, y: 7.4, cap: { '+u': 4 } },
   { id: 'park-3', x: 1439.87, z: 156.15, yaw: -1.406, u0: -18.5, u1: 18.5, v0: -14.5, v1: 14.5, y: 5.2 },
+  { id: 'cinema-avenue', x: 746.9, z: -175.02, yaw: 1.4222, u0: -11.7, u1: 10.91, v0: -18.29, v1: 9.5, y: 3.74, cap: { '-u': 2, '+v': 1.5 } },
 ]
 /** A level's batter: at least this wide (m). */
 const BATTER = 4
