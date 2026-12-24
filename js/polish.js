@@ -211,6 +211,8 @@ function band() {
   }, { rootMargin: '25% 0px' }).observe(el)
   measure()
   document.fonts && document.fonts.ready.then(measure)
+  // the fonts' style sheet never holds back the page: a face can land after "ready" and after load
+  if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', measure)
   addEventListener('load', measure)
 }
 
@@ -276,6 +278,7 @@ function glide() {
   new MutationObserver(home).observe(list, { attributes: true, attributeFilter: ['aria-current'], subtree: true })
   addEventListener('resize', home)
   document.fonts && document.fonts.ready.then(home)
+  if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', home)
   home()
 }
 

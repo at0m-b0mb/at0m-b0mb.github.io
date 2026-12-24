@@ -9,6 +9,7 @@
 //   reel.setRunner(async line => ({ lines: [{ text, cls }] }))   what Enter runs (the real terminal)
 //   reel.snapshot(i)                                   one finished frame of script i, for a still
 //   reel.onType = ch => {}                              called for each character the script types
+//   reel.onFonts = () => {}                             called when a web font lands and the letters were measured again
 //
 // The canvas is redrawn at a modest rate (about 20 frames a second while something moves, and not at all
 // while it would look the same). A time step is clamped, so a hidden tab never fast-forwards the reel.
@@ -113,6 +114,7 @@ export function createReel({ width = 2048, textScale = 1 } = {}) {
     width: W,
     height: H,
     onType: null,
+    onFonts: null,
     live: false,
     state: 'play', // play | sleep | saver
   }
@@ -469,6 +471,7 @@ export function createReel({ width = 2048, textScale = 1 } = {}) {
     charW = ctx.measureText('M').width
     fontsReady = true
     dirty = true
+    if (typeof reel.onFonts === 'function') reel.onFonts()
   }
   reel.get = () => ({ script: scriptNo, lines: lines.length, live: reel.live, asleep, saver: saverOn, fontsReady })
   reel.restart = () => {
@@ -480,6 +483,8 @@ export function createReel({ width = 2048, textScale = 1 } = {}) {
   // the typeface may not be here yet: measure again, and redraw, when it arrives
   try {
     document.fonts.load(`500 ${fontSize}px "JetBrains Mono"`).then(reel.setFontsReady, () => {})
+    // the fonts' style sheet itself may still be on its way (it never holds back the page): measure again as each face lands
+    document.fonts.addEventListener('loadingdone', () => reel.setFontsReady())
   } catch {
     // system monospace it is
   }

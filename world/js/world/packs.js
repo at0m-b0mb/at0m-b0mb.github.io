@@ -101,6 +101,7 @@ export async function create(ctx) {
       })
       .finally(() => {
         busy = false
+        tick = TICK_S // the next pack starts on the next frame, not up to TICK_S later
       })
     return item.promise
   }

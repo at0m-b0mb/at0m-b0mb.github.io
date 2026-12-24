@@ -42,7 +42,7 @@
 <script type="importmap">
 {
   "imports": {
-    "three": "../vendor/three/build/three.module.js",
+    "three": "../vendor/three/lean/three.module.js",
     "three/addons/": "../vendor/three/addons/",
     "rapier": "../vendor/rapier/rapier.js"
   }
@@ -53,8 +53,8 @@
 <link rel="modulepreload" href="js/core/events.js">
 <link rel="modulepreload" href="js/core/views.js">
 <link rel="modulepreload" href="js/ui/loader.js">
-<link rel="modulepreload" href="../vendor/three/build/three.module.js">
-<link rel="modulepreload" href="../vendor/three/build/three.core.js">
+<link rel="modulepreload" href="../vendor/three/lean/three.module.js">
+<link rel="modulepreload" href="../vendor/three/lean/three.core.js">
 <link rel="modulepreload" href="../vendor/rapier/rapier.js">
 <link rel="modulepreload" href="js/core/renderer.js">
 <link rel="modulepreload" href="js/core/loop.js">
@@ -63,6 +63,8 @@
 <link rel="modulepreload" href="js/core/assets.js">
 <link rel="modulepreload" href="js/core/input.js">
 <link rel="modulepreload" href="js/core/physics.js">
+<!-- Rapier's WebAssembly, its own file since tools/vendor.py splits it out: fetched with the modules, compiled as it streams -->
+<link rel="preload" href="../vendor/rapier/rapier_wasm3d_bg.wasm" as="fetch" type="application/wasm" crossorigin>
 <script type="module" src="js/main.js"></script>
 </head>
 <body>

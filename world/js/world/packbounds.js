@@ -14,11 +14,20 @@
  * not a col_ / anchor_ node. For axis-aligned node transforms (all the packs
  * so far) this equals the box of the baked geometry.
  *
- *   readPackBounds(url) -> Promise<Map<name, { min: [x, y, z], max: [x, y, z] }>>
+ * The boxes come first from assets/models/world/bounds.json, which the deploy
+ * step (tools/build_deploy.mjs) makes with this same boundsFromJson: one small
+ * file instead of two no-store range requests per pack. No table, a table made
+ * under other rules, or a pack it lacks: the range reads, with a warning (the
+ * deploy step was skipped). A pack that then loads with another size than the
+ * table lists means the table is stale: a warning too.
+ *
+ *   readPackBounds(url, rules) -> Promise<Map<name, { min: [x, y, z], max: [x, y, z] }>>
+ *   readPackParts(url, rules)  -> Promise<{ [name]: { [material]: [vertices, indices] } } | null>
  */
 
 const GLB_MAGIC = 0x46546c67
 const JSON_CHUNK = 0x4e4f534a
+const TABLE = new URL('../../../assets/models/world/bounds.json', import.meta.url).href
 
 /** Read a response body until `enough(bytes)` says stop, then cancel the rest. */
 async function readUntil(response, enough) {
@@ -154,7 +163,79 @@ export function boundsFromJson(json, { materials, skip }) {
   return out
 }
 
-/** Bounds of every root model of a pack, from its JSON chunk only. */
+const warned = new Set()
+function warnOnce(key, message) {
+  if (warned.has(key)) return
+  warned.add(key)
+  console.warn(`[packbounds] ${message}`)
+}
+
+let table = null
+/** bounds.json, fetched once; null when it is missing or not a version 1 table. */
+function readTable() {
+  if (!table) {
+    table = fetch(TABLE)
+      .then(response => (response.ok ? response.json() : Promise.reject(new Error(`${response.status}`))))
+      .then(json => (json && json.version === 1 && json.packs && Array.isArray(json.rules && json.rules.materials) ? json : Promise.reject(new Error('not a version 1 table'))))
+      .catch(error => {
+        warnOnce('table', `no usable bounds.json (${error.message}): reading the packs instead`)
+        return null
+      })
+  }
+  return table
+}
+
+/** One field of the table's entry for a pack, when the table was made under the caller's rules; else null. */
+async function fromTable(url, { materials, skip }, field) {
+  const json = await readTable()
+  if (!json) return null
+  if (json.rules.skip !== String(skip) || json.rules.materials.join() !== materials.join()) {
+    warnOnce('rules', 'bounds.json was made under other rules: reading the packs instead')
+    return null
+  }
+  const file = url.slice(url.lastIndexOf('/') + 1).split(/[?#]/)[0]
+  const entry = json.packs[file]
+  if (!entry || !entry[field]) {
+    warnOnce(file, `bounds.json has no ${field} for ${file} (run tools/build_deploy.mjs)`)
+    return null
+  }
+  watchSize(url, file, entry.bytes)
+  return entry[field]
+}
+
+/** Packs the table answered for, by URL, with the size it lists: one that loads with another size means a stale table. */
+const sizes = new Map()
+let watching = false
+function watchSize(url, file, bytes) {
+  if (typeof PerformanceObserver === 'undefined' || !Number.isFinite(bytes)) return
+  sizes.set(url, { file, bytes })
+  if (!watching) {
+    watching = true
+    try {
+      new PerformanceObserver(list => {
+        for (const entry of list.getEntries()) {
+          const want = sizes.get(entry.name)
+          if (!want || !entry.decodedBodySize) continue
+          sizes.delete(entry.name)
+          if (entry.decodedBodySize !== want.bytes) warnOnce(`${want.file}:size`, `bounds.json is stale: ${want.file} has ${entry.decodedBodySize} B, the table ${want.bytes} B (run tools/build_deploy.mjs)`)
+        }
+      }).observe({ type: 'resource', buffered: true })
+    } catch {}
+  }
+}
+
+/** Bounds of every root model of a pack: from bounds.json, else from the pack's JSON chunk. */
 export async function readPackBounds(url, rules) {
+  const boxes = await fromTable(url, rules, 'bounds')
+  if (boxes) {
+    const out = new Map()
+    for (const [name, b] of Object.entries(boxes)) out.set(name, { min: b.slice(0, 3), max: b.slice(3, 6) })
+    return out
+  }
   return boundsFromJson(await readGlbJson(url), rules)
+}
+
+/** Every root model's vertex and index count per material, from bounds.json alone (null without it): the room scatter.js's batches need. */
+export function readPackParts(url, rules) {
+  return fromTable(url, rules, 'parts')
 }

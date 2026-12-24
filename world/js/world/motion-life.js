@@ -65,6 +65,24 @@ const CROWD = { sep: 0.6, turn: 1, pose: 0.3, reach: 36 }
 /** A walker's path keeps this far from where anyone else stands (centre to centre; path points 1 m apart, so nobody stands within 0.35 m of the line). */
 const PATH_ROOM = 0.6
 /**
+ * Car room (the owner's report: people come too close to the car they drive). On the streets listed, a walker's path
+ * on the side the visitor drives that runs closer than `below` m to the centre of the visitor's lane moves out to
+ * `to` m. The kerb line there (half the 7 m carriageway and 0.75 m: 4.25 m out) is 2.5 m from that centre, and the
+ * Runabout's drawn body, mirrors and all, reaches 0.79 m from it: a walker on that line passed the car at 1.46 m, under
+ * the 1.5 m the life QA keeps between a person (0.25 m round) and a moving car. `below` leaves 1.7 m of that, `to`
+ * 1.8 m. The paths move once every walker has one, so no random draw changes and nobody else moves (moveOut).
+ */
+const CAR_ROOM = { below: 2.75, to: 2.85, streets: ['market', 'rowhouses'] }
+/**
+ * Posts over the road: what countryside.js strings across it (over(): a 10 m model centred on the road, stretched by
+ * its sx so its two poles stand 1.3 m out from the kerbs, 5 sx either side of its centre), with each pole's drawn
+ * radius at body height (the bunting's pole; the marigold arch's pot at its foot, its widest part). They have no
+ * collider and leave no exclusion shape (scatter.js), so no path test sees them. A path moved for car room keeps
+ * POST_ROOM (a body, 0.25 m round, and 0.1 m) clear of each pole, at its points and on the steps between them.
+ */
+const OVER_POSTS = new Map([['Bunting', 0.08], ['MarigoldArch', 0.43]])
+const POST_ROOM = 0.35
+/**
  * Standing room (createStanding): how far someone found inside a solid may step out, the rings tried, the room kept
  * round the body there, the room kept from everyone's place and path, how far a fixed floor may stand over the feet
  * (the life QA's 0.2 m, less a stride's bob), the reach from the camera, how close to someone's place or path a
@@ -130,7 +148,7 @@ export async function create(ctx) {
   const { route } = ctx
   const reduced = Boolean(ctx.config.reducedMotion)
   const excl = scatter.excl
-  const info = { fauna: {}, walkers: 0, twins: 0, actors: 0, active: 0, flying: 0, ms: 0, reduced }
+  const info = { fauna: {}, walkers: 0, apart: 0, twins: 0, actors: 0, active: 0, flying: 0, ms: 0, reduced }
   const IGNORE = new Set(['tree-crown', 'plant', 'spur', 'api'])
 
   const pick = (rng, list) => list[Math.floor(rng() * list.length)]
@@ -302,6 +320,19 @@ export async function create(ctx) {
     }
   }
 
+  /** The poles of the posts over the road (OVER_POSTS), from the records countryside.js put in the plan (planWalkers). */
+  let poles = []
+  /** True when the step of path from p to q (one point when they are the same) keeps POST_ROOM from every pole. */
+  const clearOfPosts = (p, q) => {
+    const dx = q.x - p.x
+    const dz = q.z - p.z
+    for (const o of poles) {
+      const t = clamp(((o.x - p.x) * dx + (o.z - p.z) * dz) / (dx * dx + dz * dz || 1), 0, 1)
+      if (Math.hypot(p.x + dx * t - o.x, p.z + dz * t - o.z) < o.r + POST_ROOM) return false
+    }
+    return true
+  }
+
   /** Give a share of the scattered people a path along their footpath. */
   function planWalkers(rng) {
     const chai = ctx.layout.sites.find(site => site.id === 'chai')
@@ -326,6 +357,94 @@ export async function create(ctx) {
         }
       }
       return false
+    }
+    // car room (CAR_ROOM): the streets' stretches of the road, and the line a path at `offset` from s moves out to
+    const carStreets = (ctx.layout.segments || []).filter(seg => CAR_ROOM.streets.includes(seg.id))
+    const carLine = (s, offset) => {
+      if (!carStreets.some(seg => s >= seg.from && s < seg.to)) return offset
+      const lane = route.laneOffset(s, true)
+      if (Math.sign(offset) !== Math.sign(lane) || Math.abs(offset - lane) >= CAR_ROOM.below) return offset
+      return lane + Math.sign(lane) * CAR_ROOM.to
+    }
+    const walkers = []
+    const carMoves = []
+    /** True when (x, z) is within r of the path of a walker other than `self`. */
+    const byPath = (self, x, z, r) => {
+      for (const w of walkers) {
+        if (w === self) continue
+        const p = w.pts
+        for (let i = 1; i < p.length; i++) {
+          const dx = p[i].x - p[i - 1].x
+          const dz = p[i].z - p[i - 1].z
+          const t = clamp(((x - p[i - 1].x) * dx + (z - p[i - 1].z) * dz) / (dx * dx + dz * dz || 1), 0, 1)
+          if (Math.hypot(p[i - 1].x + dx * t - x, p[i - 1].z + dz * t - z) < r) return true
+        }
+      }
+      return false
+    }
+    // the poles of the posts over the road (OVER_POSTS), from the records countryside.js put in the plan
+    const posts = (poles = [])
+    for (const chunk of scatter.plan.chunks.values()) {
+      for (const o of chunk.records) {
+        if (!OVER_POSTS.has(o.model)) continue
+        const half = 5 * (o.sx || 1)
+        const c = Math.cos(o.yaw || 0)
+        const sn = Math.sin(o.yaw || 0)
+        for (const side of [-1, 1]) posts.push({ x: o.x + side * half * c, z: o.z - side * half * sn, r: OVER_POSTS.get(o.model) })
+      }
+    }
+    /**
+     * Move a walker's path out to CAR_ROOM.to: a moved point passes the tests the path's own points passed, stays
+     * half a metre inside the footpath's outer edge, and keeps PATH_ROOM from everyone's place and from every other
+     * walker's path (the planning asks no path of another; a moved one must not come to run beside one). The moved
+     * path, its points and the steps between them, also keeps POST_ROOM from the poles over the road (OVER_POSTS),
+     * which no other test sees. The path keeps the free stretch round its home, within its old extent. Where the
+     * moved line is taken beside the home (someone walks or stands just outside it), the home and the place move
+     * along the street to the nearest free stretch within the walker's reach. Where no stretch of 4 m is free, the
+     * path stays where it was.
+     */
+    function moveOut({ rec, a, s, offset, lo, hi }) {
+      const moved = carLine(s, offset)
+      const reach = a.jog ? 26 : 12
+      const fits = u => {
+        const p = route.poseAt(s + u, moved)
+        if (barred(p.x, p.z) || wet(p.x, p.z) || excl.hit(p.x, p.z, 0.45, noBar) || byOther(rec, p.x, p.z) || !clearOfPosts(p, p)) return false
+        return Math.abs(moved) <= route.widthAt(s + u) / 2 + ctx.layout.route.shoulder - 0.5 && !byPath(a, p.x, p.z, PATH_ROOM)
+      }
+      // the step from u to v clears the poles too: a thin pole can stand between two path points 1 m apart
+      const step = (u, v) => clearOfPosts(route.poseAt(s + u, moved), route.poseAt(s + v, moved))
+      const stretch = (h, from, to) => {
+        let l = h
+        let r = h
+        while (l > from && fits(l - 1) && step(l - 1, l)) l--
+        while (r < to && fits(r + 1) && step(r, r + 1)) r++
+        return r - l >= 4 ? [h, l, r] : null
+      }
+      const home = route.poseAt(s, moved)
+      let got = Math.hypot(home.x - rec.x, home.z - rec.z) < 1.2 && fits(0) ? stretch(0, lo, hi) : null
+      for (let d = 1; d <= reach && !got; d++) {
+        for (const h of [-d, d]) if (!got && fits(h)) got = stretch(h, h - reach, h + reach)
+      }
+      if (!got) return
+      const [h, l, r] = got
+      a.pts = []
+      for (let u = l; u <= r; u++) a.pts.push(route.poseAt(s + u, moved))
+      a.cum = [0]
+      for (let i = 1; i < a.pts.length; i++) a.cum.push(a.cum[i - 1] + Math.hypot(a.pts[i].x - a.pts[i - 1].x, a.pts[i].z - a.pts[i - 1].z))
+      a.len = a.cum[a.cum.length - 1]
+      a.tw = (h - l) / a.v
+      a.home = h - l
+      if (h !== 0) {
+        // the place moves with the home (the index of places too, for the moves still to come)
+        const p = a.pts[h - l]
+        const cell = homes.get(cellOf(rec.x, rec.z)) || []
+        if (cell.includes(rec)) cell.splice(cell.indexOf(rec), 1)
+        rec.x = p.x
+        rec.z = p.z
+        const k = cellOf(rec.x, rec.z)
+        if (!homes.has(k)) homes.set(k, [])
+        homes.get(k).push(rec)
+      }
     }
     for (const chunk of scatter.plan.chunks.values()) {
       for (const rec of chunk.records) {
@@ -382,6 +501,88 @@ export async function create(ctx) {
         a.back = 0
         rec._a = a
         info.walkers++
+        walkers.push(a)
+        if (carLine(near.s, offset) !== offset) carMoves.push({ rec, a, s: near.s, offset, lo, hi })
+      }
+    }
+    // car room (CAR_ROOM), once every walker has its path (nothing here draws a random number)
+    for (const m of carMoves) moveOut(m)
+  }
+
+  /**
+   * Walkers apart, once everyone is planned (a generator after life.js's top-ups, 75, so that they see the paths as
+   * planned; nothing here draws a random number). No walker's path comes within CROWD.sep, the room the crowd rule
+   * keeps between people, of an earlier walker's path: on two paths closer than that the walkers pass through each
+   * other where the rule does not reach (the car more than CROWD.reach off) and stand inside each other where it does
+   * (2026-12-24: DogWalker02 and Professor02 at Times Square, 0.25 m apart). And no walker's path comes within
+   * POST_ROOM of a pole over the road, as moveOut keeps the paths it moves (three market walkers walked through
+   * bunting poles). The later walker of a close pair, or one at a pole, keeps the free stretch round its home, its
+   * points and steps clear, when that is 4 m at least (its clock set so it starts at its home, as when it was
+   * planned); else it stands at its place.
+   */
+  function apart() {
+    const kept = []
+    const keep = pts => {
+      const k = { pts, x0: Infinity, z0: Infinity, x1: -Infinity, z1: -Infinity }
+      for (const q of pts) {
+        k.x0 = Math.min(k.x0, q.x)
+        k.x1 = Math.max(k.x1, q.x)
+        k.z0 = Math.min(k.z0, q.z)
+        k.z1 = Math.max(k.z1, q.z)
+      }
+      kept.push(k)
+    }
+    /** True when (x, z) is within CROWD.sep of a path kept so far (or of the place of one who stands). */
+    const close = (x, z) => {
+      const m = CROWD.sep
+      for (const k of kept) {
+        if (x < k.x0 - m || x > k.x1 + m || z < k.z0 - m || z > k.z1 + m) continue
+        const q = k.pts
+        if (q.length === 1 && Math.hypot(q[0].x - x, q[0].z - z) < m) return true
+        for (let i = 1; i < q.length; i++) {
+          const dx = q[i].x - q[i - 1].x
+          const dz = q[i].z - q[i - 1].z
+          const t = clamp(((x - q[i - 1].x) * dx + (z - q[i - 1].z) * dz) / (dx * dx + dz * dz || 1), 0, 1)
+          if (Math.hypot(q[i - 1].x + dx * t - x, q[i - 1].z + dz * t - z) < m) return true
+        }
+      }
+      return false
+    }
+    for (const chunk of scatter.plan.chunks.values()) {
+      for (const rec of chunk.records) {
+        const a = rec._a
+        if (!a || a.kind !== 'walker' || !a.pts || !a.pts.length) continue
+        const pts = a.pts
+        const n = pts.length
+        const h = clamp(a.home ?? 0, 0, n - 1)
+        const free = pts.map(q => !close(q.x, q.z) && clearOfPosts(q, q))
+        // the step to point i: its middle clear of the paths, the whole step clear of the poles
+        const stepFree = i => clearOfPosts(pts[i - 1], pts[i]) && !close((pts[i - 1].x + pts[i].x) / 2, (pts[i - 1].z + pts[i].z) / 2)
+        let l = h
+        let r = h
+        if (free[h]) {
+          while (l > 0 && free[l - 1] && stepFree(l)) l--
+          while (r < n - 1 && free[r + 1] && stepFree(r + 1)) r++
+          if (l === 0 && r === n - 1) {
+            keep(pts)
+            continue
+          }
+        }
+        info.apart++
+        if (free[h] && a.cum[r] - a.cum[l] >= 4 - 1e-6) {
+          a.pts = pts.slice(l, r + 1)
+          a.cum = [0]
+          for (let i = 1; i < a.pts.length; i++) a.cum.push(a.cum[i - 1] + Math.hypot(a.pts[i].x - a.pts[i - 1].x, a.pts[i].z - a.pts[i - 1].z))
+          a.len = a.cum[a.cum.length - 1]
+          a.home = h - l
+          a.tw = a.cum[a.home] / a.v
+          keep(a.pts)
+        } else {
+          // less than 4 m to walk: no path, a person at their place like anyone else (their actor comes when seen)
+          rec._a = null
+          info.walkers--
+          keep([{ x: rec.x, z: rec.z }])
+        }
       }
     }
   }
@@ -393,6 +594,7 @@ export async function create(ctx) {
     if (!reduced) planWalkers(createRng(hashSeed(ctx.config.seed, 'motion-walkers')))
   }
   scatter.plan.generator(70, generate)
+  if (!reduced) scatter.plan.generator(80, apart)
 
   // ------------------------------------------------------------------------------------------ the guard
   const guard = createGuard()
@@ -528,7 +730,7 @@ export async function create(ctx) {
   function createStanding() {
     const R = ctx.RAPIER
     const world = ctx.physics && ctx.physics.world
-    const none = { tick: () => false, stats: () => null }
+    const none = { tick: () => false, stepped() {}, stats: () => null }
     if (!R || !world || !R.QueryFilterFlags || typeof world.intersectionsWithPoint !== 'function' || typeof world.castRay !== 'function') return none
     const QF = R.QueryFilterFlags.EXCLUDE_KINEMATIC | R.QueryFilterFlags.EXCLUDE_DYNAMIC | R.QueryFilterFlags.EXCLUDE_SENSORS
     const ray = new R.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 })
@@ -549,9 +751,10 @@ export async function create(ctx) {
     const _turn = { x: 0, y: 0, z: 0, w: 1 }
     const seen = new THREE.Vector3()
     const NONE = []
-    const st = { epoch: 0, checked: 0, rechecked: 0, bands: 0, close: 0, trimmed: 0, stood: 0, moved: 0, away: 0, ms: 0, max: 0, busy: 0 }
+    const st = { epoch: 0, checked: 0, rechecked: 0, bands: 0, close: 0, trimmed: 0, stood: 0, moved: 0, away: 0, ms: 0, max: 0, busy: 0, waits: 0 }
     let count = -1
-    let stale = false
+    /** How many colliders there were at the end of the last whole step (stepped): the queries hold just those. */
+    let whole = -1
     let liveN = -1
     let since = SCAN_EVERY
     let cells = null
@@ -628,14 +831,10 @@ export async function create(ctx) {
 
     // The tests. Each asks every fixed collider (a Rapier query), or with `cols` those colliders alone (someone
     // checked before, against the colliders come in since); an empty `cols` has nothing to find.
-    // Rapier answers queries from the last step: physics.js folds the colliders come in since into its queries (a step
-    // of no length) before its own ray when they are stale, so a ray far under the world does it before the first
-    // query that asks every collider (only then: the checks against `cols` ask each collider itself)
-    const current = () => {
-      if (!stale) return
-      stale = false
-      if (typeof ctx.physics.raycastDown === 'function') ctx.physics.raycastDown(seen.x, seen.z, 1, -1e4)
-    }
+    // Rapier answers queries from its last step, so the checks run only when that was a whole step and no collider has
+    // come or gone since (whole, tick). Folding new colliders in with a step of no length (physics.js raycastDown) is no
+    // answer: now and then, just after the teleport to Times Square, such a step left the queries blind to most of the
+    // fixed world until the next one, and OfficeGoer01 was left standing inside a tower (2026-12-24).
     const solidAt = (x, y, z, cols) => {
       _at.x = x
       _at.y = y
@@ -644,7 +843,6 @@ export async function create(ctx) {
         for (const col of cols) if (col.containsPoint(_at)) return true
         return false
       }
-      current()
       let hit = false
       world.intersectionsWithPoint(_at, () => ((hit = true), false), QF)
       return hit
@@ -660,7 +858,6 @@ export async function create(ctx) {
         for (const col of cols) if (col.intersectsShape(shape, _at, _turn)) return true
         return false
       }
-      current()
       let hit = false
       world.intersectionsWithShape(_at, _turn, shape, () => ((hit = true), false), QF)
       return hit
@@ -676,7 +873,6 @@ export async function create(ctx) {
         }
         return true
       }
-      current()
       const hit = world.castRay(ray, 4, true, QF, undefined, undefined, undefined, col => !owned.has(col))
       if (!hit) return true
       return y + 1.2 - (hit.timeOfImpact ?? hit.toi) - g <= STAND.floor
@@ -1159,7 +1355,7 @@ export async function create(ctx) {
           if (done.size) forget()
         }
         // the colliders that came in since the last look: on a change of their number, and every scan (a chunk out
-        // and one in); the queries take them in before they next ask every collider (current)
+        // and one in)
         let added = false
         if (recount || scan) {
           count = n
@@ -1174,8 +1370,11 @@ export async function create(ctx) {
             else pending.push(col)
           })
         }
-        if (recount || added) stale = true
         if (added) st.epoch++
+        // the queries hold every collider there is (none came or went since the last whole step): else nobody is
+        // checked this frame (who the new colliders reach is noted all the same) and the checks go on after the next
+        const ready = n === whole
+        if (!ready) st.waits++
         if (added || spawned || scan) {
           since = 0
           due = true
@@ -1183,9 +1382,10 @@ export async function create(ctx) {
         const away = st.away
         let worked = false
         const more = () => !worked || performance.now() < until
-        // the colliders come in near the camera at once, and whoever they reach near it is checked against them now (a
-        // check of theirs still going first): nobody stands inside a building that has just come in beside them
-        if (urgent.length) {
+        // the colliders come in near the camera at once (once the queries hold them), and whoever they reach near it is
+        // checked against them now (a check of theirs still going first): nobody stands inside a building that has
+        // just come in beside them
+        if (urgent.length && ready) {
           let hit = false
           for (const col of urgent) if (arrived(col)) hit = true
           urgent = []
@@ -1230,7 +1430,7 @@ export async function create(ctx) {
           fill(until)
           worked = true
         }
-        if (qi < queue.length && filled) {
+        if (qi < queue.length && filled && ready) {
           st.busy++
           deadline = until
           while (qi < queue.length && more()) {
@@ -1259,6 +1459,10 @@ export async function create(ctx) {
         if (ms > st.max) st.max = ms
         return st.away !== away
       },
+      /** After each whole step of the world (the motion system's fixedUpdate, after physics.js has stepped it). */
+      stepped() {
+        whole = world.colliders.len()
+      },
       stats: () => ({ ...st, ms: Math.round(st.ms * 10) / 10, max: Math.round(st.max * 1000) / 1000, queued: queue.length - qi, pending: pending.length - pi, done: done.size }),
     }
   }
@@ -1266,6 +1470,9 @@ export async function create(ctx) {
   if (reduced) {
     return {
       stats: () => ({ ...info, guarded: guard.stats ? guard.stats() : 0, standing: standing.stats() }),
+      fixedUpdate() {
+        standing.stepped()
+      },
       update(dt) {
         guard.update(Math.min(dt, 0.1))
         standing.tick(Math.min(dt, 0.1))
@@ -2093,6 +2300,10 @@ export async function create(ctx) {
 
   return {
     stats: () => ({ ...info, ms: Math.round(info.ms * 1000) / 1000, guarded: guard.stats ? guard.stats() : 0, jointed: puppets ? puppets.count() : 0, standing: standing.stats() }),
+    /** After physics.js steps the world (systems step in their order): the standing room's checks wait for one. */
+    fixedUpdate() {
+      standing.stepped()
+    },
     update,
     /** Test hook: where the people near the car stand now (walkers and bystanders). */
     probe: () => active.filter(a => a.kind === 'walker' || a.kind === 'person').map(a => ({ id: a.pid ?? (a.pid = ++pidCount), x: a.out.x, z: a.out.z, k: a.kind })),

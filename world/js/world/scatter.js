@@ -43,7 +43,7 @@
  */
 import * as THREE from 'three'
 import { createRng, hashSeed } from '../config.js'
-import { readPackBounds } from './packbounds.js'
+import { readPackBounds, readPackParts } from './packbounds.js'
 
 const PACK_URL = name => new URL(`../../../assets/models/world/${name}.glb`, import.meta.url).href
 export const MATERIALS = ['Matte', 'Foliage', 'Cloth', 'Glass', 'Glow', 'Gold']
@@ -511,7 +511,7 @@ function createScatter(ctx) {
   const wanted = new Map()
   let built = false
   const batches = new Map() // `${material}|${shadow}` -> BatchedMesh
-  const capacity = new Map() // same keys -> { v, i } geometry room reserved in the batch
+  const capacity = new Map() // same keys -> { v, i, used: { v, i } } geometry room reserved in the batch, and taken
   let offPack = null
   const excl = createExclusions()
 
@@ -589,6 +589,7 @@ function createScatter(ctx) {
   const proxies = new Map() // model key -> { key, name, spec, box, size, proxy: true } until its pack is baked
   const pendingPacks = new Set()
   const bakedPacks = new Set()
+  let sized = new Map() // batch key -> { v, i }: its room once every pack is in (batchRoom)
 
   async function doBuild() {
     if (built) return
@@ -603,6 +604,7 @@ function createScatter(ctx) {
     }
     const first = firstPacks(ctx).filter(pack => packs.has(pack))
     const later = [...packs].filter(pack => !first.includes(pack))
+    const sizing = batchRoom().catch(() => new Map()) // read with the bounds; no counts: the batches grow
     const [loaded, bounds] = await Promise.all([
       Promise.allSettled(first.map(pack => ctx.assets.load(PACK_URL(pack), { label: pack }))),
       Promise.allSettled(later.map(pack => (NAMED_ONLY.has(pack) ? Promise.resolve(new Map()) : readPackBounds(PACK_URL(pack), { materials: MATERIALS, skip: SKIP_NODE })))),
@@ -611,6 +613,7 @@ function createScatter(ctx) {
     loaded.forEach((r, i) => {
       if (r.status === 'rejected') console.warn('[scatter] pack missing:', first[i], r.reason && r.reason.message)
     })
+    sized = await sizing
     for (const pack of first) bakePack(pack)
     bounds.forEach((r, i) => {
       const pack = later[i]
@@ -646,6 +649,36 @@ function createScatter(ctx) {
         }
       })()
     }
+  }
+
+  /**
+   * The room each batch needs once every pack is in, from bounds.json's vertex and index counts: what bakePack's
+   * `need` adds up (every part of a model and of its LODs, a mirror twice, a massing LOD by its size). A batch is
+   * then made once at its final size instead of growing (a full copy and upload) with each pack; the packs the
+   * table lacks add nothing, and their batches grow.
+   */
+  async function batchRoom() {
+    const MASSING = { tree: { Foliage: [960, 960], Matte: [72, 72] }, box: { Matte: [36, 36] } } // massingTree's lobes and trunk, massingBox's box
+    const rules = { materials: MATERIALS, skip: SKIP_NODE }
+    const tables = new Map(await Promise.all([...packs].map(async pack => [pack, await readPackParts(PACK_URL(pack), rules)])))
+    const out = new Map()
+    for (const [key, spec] of wanted) {
+      const parts = tables.get(packOf.get(key))
+      const base = parts && parts[spec.name]
+      if (!base) continue
+      let far = parts[spec.name + 'Lod2']
+      if (!far && spec.massing) far = Object.fromEntries(Object.entries(MASSING[spec.massing === 'tree' ? 'tree' : 'box']).filter(([material]) => base[material]))
+      for (const set of [base, parts[spec.name + 'Lod1'], far]) {
+        for (const [material, [v, i]] of Object.entries(set || {})) {
+          const k = `${material}|${spec.shadow !== false ? 1 : 0}`
+          const e = out.get(k) || { v: 0, i: 0 }
+          e.v += v
+          e.i += i
+          out.set(k, e)
+        }
+      }
+    }
+    return out
   }
 
   /** Bake the models of one loaded pack into the batches (growing them as needed). */
@@ -713,14 +746,19 @@ function createScatter(ctx) {
     for (const [k, e] of need) {
       const room = capacity.get(k)
       if (room) {
-        room.v += e.v
-        room.i += e.i
+        room.used.v += e.v
+        room.used.i += e.i
+        if (room.used.v <= room.v && room.used.i <= room.i) continue
+        // past the room batchRoom gave it (a pack bounds.json lacks): half as much again, so a few copies, not one per pack
+        room.v = Math.max(room.used.v + 64, Math.ceil(room.v * 1.5))
+        room.i = Math.max(room.used.i + 192, Math.ceil(room.i * 1.5))
         batches.get(k).setGeometrySize(room.v, room.i)
         continue
       }
       const [material, shadow] = k.split('|')
-      capacity.set(k, { v: e.v + 64, i: e.i + 192 })
-      const mesh = new THREE.BatchedMesh(INSTANCES[material] || 4000, e.v + 64, e.i + 192, ctx.materials.get(material))
+      const full = sized.get(k) || e
+      capacity.set(k, { v: Math.max(e.v, full.v) + 64, i: Math.max(e.i, full.i) + 192, used: { ...e } })
+      const mesh = new THREE.BatchedMesh(INSTANCES[material] || 4000, capacity.get(k).v, capacity.get(k).i, ctx.materials.get(material))
       mesh.frustumCulled = false
       mesh.sortObjects = false
       mesh.castShadow = shadow === '1' && (material === 'Matte' || material === 'Foliage' || material === 'Cloth')

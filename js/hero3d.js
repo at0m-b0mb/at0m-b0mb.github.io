@@ -397,6 +397,11 @@ async function build(box) {
     const code = /[a-z]/i.test(ch) ? 'Key' + ch.toUpperCase() : /[0-9]/.test(ch) ? 'Digit' + ch : ch === ' ' ? 'Space' : null
     if (code && atlas && state.keys.size) pressKey(code)
   }
+  reel.onFonts = () => {
+    // a web font landed after the screen's still was drawn (reduced motion draws it once): draw it again
+    state.snapped = false
+    ensure()
+  }
 
   // ---------------------------------------------------------------- the frame
   let raf = 0
@@ -679,6 +684,15 @@ async function build(box) {
   })
   // the keyboard marker (a short rule under the laptop, css) shows for keys only, never after a click or a touch
   box.addEventListener('keydown', () => (box.dataset.kb = '1'))
+  // A Tab onto the box is a key too, but its keydown lands on the element before, so a focus that follows a key
+  // sets the marker as well. The last input decides, not :focus-visible: a mouse press focuses the box from script
+  // (pointerdown above), and Chrome counts that focus as :focus-visible too.
+  let byKey = false
+  document.addEventListener('keydown', () => (byKey = true), true)
+  document.addEventListener('pointerdown', () => (byKey = false), true)
+  box.addEventListener('focus', () => {
+    if (byKey) box.dataset.kb = '1'
+  })
   box.addEventListener('pointerdown', () => delete box.dataset.kb, true)
   box.addEventListener('blur', () => delete box.dataset.kb)
   box.addEventListener('focus', () => (state.focused = true))

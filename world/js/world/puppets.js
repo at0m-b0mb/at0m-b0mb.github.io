@@ -26,8 +26,13 @@ const NEAR = 40 // metres from the camera
 const KEEP = 44 // a figure already jointed keeps it a little further, so nobody flickers at the edge
 
 export function createPuppets(ctx) {
-  // fewer on the low tier; read each frame, since the visitor can change the graphics setting
-  const most = () => (ctx.quality && ctx.quality.tier === 'low' ? 5 : 10)
+  // fewer below the high tier; read each frame, since the visitor can change the graphics setting. Times Square brings
+  // up to 14 striding figures within 20 m of the camera at once (12-23 life QA, timessquare-slow): with 10, the rest
+  // stood rigid, mid-stride, frozen or sliding along their paths, so the high tier joints 16 (medium 10, low 5)
+  const most = () => {
+    const tier = ctx.quality && ctx.quality.tier
+    return tier === 'low' ? 5 : tier === 'high' ? 16 : 10
+  }
   const scene = ctx.renderer.scene
   const cache = new Map() // model -> idle puppets
   const worn = new Map() // actor -> puppet

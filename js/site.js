@@ -689,6 +689,43 @@ function showPoster(box) {
   box.append(img)
 }
 
+/** Fetches the laptop's files side by side as soon as the hero starts. Without it each file waits for the one that
+ *  asks for it: hero3d.js, then three.js, then the loaders, then the model, then the Draco decoder. Module URLs come
+ *  from the import map (import.meta.resolve), so they are always the URLs the imports load; a preload under any other
+ *  URL would download the file a second time. The model, the key map and the decoder are read with fetch(), a CORS
+ *  request, so their preloads say crossorigin, or the browser would not reuse them. A browser that has WebGL 2 but
+ *  cannot open a context (no GPU, or WebGL turned off) gets the still render and fetches none of it. If a URL cannot
+ *  be worked out, nothing is fetched early and the laptop loads as it always did. */
+function warmLaptop() {
+  if (typeof WebGL2RenderingContext === 'undefined' || typeof import.meta.resolve !== 'function') return
+  let modules, files
+  try {
+    if (!document.createElement('canvas').getContext('webgl2', { antialias: true, alpha: true, powerPreference: 'high-performance' })) return
+    const three = import.meta.resolve('three')
+    const here = p => new URL(p, import.meta.url).href
+    const draco = here('../vendor/three/addons/libs/draco/gltf/')
+    modules = [here('./hero3d.js'), here('./reel.js'), here('./reel-data.js'), three, new URL('three.core.js', three).href]
+    for (const p of ['loaders/GLTFLoader.js', 'utils/BufferGeometryUtils.js', 'utils/SkeletonUtils.js', 'loaders/DRACOLoader.js', 'environments/RoomEnvironment.js']) {
+      modules.push(import.meta.resolve('three/addons/' + p))
+    }
+    files = [here('../assets/models/macbook-pro-14.glb'), draco + 'draco_wasm_wrapper.js', draco + 'draco_decoder.wasm', here('../assets/models/macbook-pro-14.keys.json')]
+  } catch {
+    return
+  }
+  const add = (href, rel) => {
+    const link = document.createElement('link')
+    link.rel = rel
+    if (rel === 'preload') {
+      link.as = 'fetch'
+      link.crossOrigin = 'anonymous'
+    }
+    link.href = href
+    document.head.append(link)
+  }
+  for (const href of modules) add(href, 'modulepreload')
+  for (const href of files) add(href, 'preload')
+}
+
 function initHero() {
   const box = $('#hero-laptop')
   if (!box) return
@@ -710,6 +747,11 @@ function initHero() {
     if (started) return
     started = true
     idle(() => {
+      try {
+        warmLaptop()
+      } catch {
+        // the early fetches are only a head start: if anything in them throws, the laptop loads as it always did
+      }
       import('./hero3d.js')
         .then(m => m.mountHero(box))
         .then(ctl => {
